@@ -86,7 +86,7 @@ public sealed class RuntimeCompiler : IRuntimeCompiler
 
         void AddAssembly(Assembly asm)
         {
-            if (asm.IsDynamic || string.IsNullOrWhiteSpace(asm.Location))
+            if (asm.IsDynamic || string.IsNullOrWhiteSpace(asm.Location) || !File.Exists(asm.Location))
             {
                 return;
             }
