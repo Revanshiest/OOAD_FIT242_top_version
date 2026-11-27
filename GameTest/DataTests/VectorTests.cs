@@ -65,7 +65,12 @@ public class VectorTests
     {
         Vector A = new Vector(0, 0, 0, 0);
         Vector B = new Vector(0, 0, 0, 0);
+        Vector same = A;
+        Vector nullVec = null!;
         Assert.True(A == B);
+        Assert.True(A == same);
+        Assert.False(A == nullVec);
+        Assert.False(nullVec == A);
     }
 
     [Fact]
