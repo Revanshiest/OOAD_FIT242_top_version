@@ -1,22 +1,23 @@
-using System.Text;
-
 namespace SpaceBattle.Lib;
 
 /// <summary>
 /// Generates the static <c>Generated.DependencyRegistrar</c> class that registers all adapters
-/// and command factories into IoC without reflection.
+/// and command factories into IoC without reflection using a Scriban <c>.txt</c> template.
 /// </summary>
 public sealed class RegistrationCodeBuilder : IRegistrationCodeBuilder
 {
     private readonly IReadOnlyList<IParameterResolutionRule> _rules;
     private readonly INamingConventions _naming;
+    private readonly ScribanTemplateRenderer _renderer;
 
     public RegistrationCodeBuilder(
         IReadOnlyList<IParameterResolutionRule> rules,
-        INamingConventions naming)
+        INamingConventions naming,
+        string templatePath)
     {
         _rules = rules ?? throw new ArgumentNullException(nameof(rules));
         _naming = naming ?? throw new ArgumentNullException(nameof(naming));
+        _renderer = ScribanTemplateRenderer.FromFile(templatePath);
     }
 
     public string Build(
@@ -26,66 +27,35 @@ public sealed class RegistrationCodeBuilder : IRegistrationCodeBuilder
         ArgumentNullException.ThrowIfNull(adapters);
         ArgumentNullException.ThrowIfNull(commands);
 
-        var uObjectFullName = TypeNameFormatter.Format(typeof(IUObject));
-
-        var sb = new StringBuilder();
-        sb.AppendLine("using System;");
-        sb.AppendLine("using App;");
-        sb.AppendLine();
-        sb.AppendLine("namespace Generated");
-        sb.AppendLine("{");
-        sb.AppendLine("    public static class DependencyRegistrar");
-        sb.AppendLine("    {");
-        sb.AppendLine("        public static void RegisterAll()");
-        sb.AppendLine("        {");
-
+        var adapterModels = new List<AdapterRegistrationModel>(adapters.Count);
         foreach (var adapter in adapters)
         {
-            var adapterKey = _naming.GetAdapterIoCKey(adapter.InterfaceType);
-            var adapterName = _naming.GetAdapterName(adapter.InterfaceType);
-
-            sb.AppendLine("            Ioc.Resolve<App.ICommand>(");
-            sb.AppendLine("                \"IoC.Register\",");
-            sb.AppendLine($"                \"{adapterKey}\",");
-            sb.AppendLine($"                (object[] args) => new Generated.{adapterName}(({uObjectFullName})args[0])");
-            sb.AppendLine("            ).Execute();");
-            sb.AppendLine();
+            adapterModels.Add(new AdapterRegistrationModel(
+                Key: _naming.GetAdapterIoCKey(adapter.InterfaceType),
+                AdapterName: _naming.GetAdapterName(adapter.InterfaceType)));
         }
 
+        var commandModels = new List<CommandRegistrationModel>(commands.Count);
         foreach (var command in commands)
         {
-            var commandKey = _naming.GetCommandIoCKey(command.CommandType);
-            var commandFullName = TypeNameFormatter.Format(command.CommandType);
-
-            sb.AppendLine("            Ioc.Resolve<App.ICommand>(");
-            sb.AppendLine("                \"IoC.Register\",");
-            sb.AppendLine($"                \"{commandKey}\",");
-
-            if (command.ConstructorParameters.Count == 0)
+            var paramExpressions = new List<string>(command.ConstructorParameters.Count);
+            foreach (var parameter in command.ConstructorParameters)
             {
-                sb.AppendLine($"                (object[] args) => new {commandFullName}()");
-            }
-            else
-            {
-                sb.AppendLine($"                (object[] args) => new {commandFullName}(");
-                for (int i = 0; i < command.ConstructorParameters.Count; i++)
-                {
-                    var paramExpr = ResolveParameterExpression(command.ConstructorParameters[i]);
-                    var suffix = i < command.ConstructorParameters.Count - 1 ? "," : string.Empty;
-                    sb.AppendLine($"                    {paramExpr}{suffix}");
-                }
-                sb.AppendLine("                )");
+                paramExpressions.Add(ResolveParameterExpression(parameter));
             }
 
-            sb.AppendLine("            ).Execute();");
-            sb.AppendLine();
+            commandModels.Add(new CommandRegistrationModel(
+                Key: _naming.GetCommandIoCKey(command.CommandType),
+                FullName: TypeNameFormatter.Format(command.CommandType),
+                Parameters: paramExpressions));
         }
 
-        sb.AppendLine("        }");
-        sb.AppendLine("    }");
-        sb.AppendLine("}");
+        var model = new RegistrationTemplateModel(
+            UObjectFullName: TypeNameFormatter.Format(typeof(IUObject)),
+            Adapters: adapterModels,
+            Commands: commandModels);
 
-        return sb.ToString();
+        return _renderer.Render(model);
     }
 
     private string ResolveParameterExpression(ParameterMetadata parameter)
@@ -101,4 +71,18 @@ public sealed class RegistrationCodeBuilder : IRegistrationCodeBuilder
         throw new InvalidOperationException(
             $"No parameter resolution rule matched parameter '{parameter.Index}' of type '{parameter.ParameterType.FullName}'.");
     }
+
+    private sealed record RegistrationTemplateModel(
+        string UObjectFullName,
+        IReadOnlyList<AdapterRegistrationModel> Adapters,
+        IReadOnlyList<CommandRegistrationModel> Commands);
+
+    private sealed record AdapterRegistrationModel(
+        string Key,
+        string AdapterName);
+
+    private sealed record CommandRegistrationModel(
+        string Key,
+        string FullName,
+        IReadOnlyList<string> Parameters);
 }

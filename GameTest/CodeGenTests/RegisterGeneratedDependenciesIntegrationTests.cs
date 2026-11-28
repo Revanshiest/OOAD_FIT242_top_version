@@ -12,11 +12,15 @@ public class RegisterGeneratedDependenciesIntegrationTests
     private static RegisterGeneratedDependenciesCommand CreateCommand(Assembly targetAssembly)
     {
         var naming = new NamingConventions();
+        var templatesDir = Path.Combine(AppContext.BaseDirectory, "CodeGen", "Templates");
         return new RegisterGeneratedDependenciesCommand(
             targetAssembly,
             new MetadataScanner(),
-            new AdapterCodeBuilder(naming),
-            new RegistrationCodeBuilder([new AdapterParameterRule(naming), new DirectCastParameterRule()], naming),
+            new AdapterCodeBuilder(naming, Path.Combine(templatesDir, "AdapterTemplate.txt")),
+            new RegistrationCodeBuilder(
+                [new AdapterParameterRule(naming), new DirectCastParameterRule()],
+                naming,
+                Path.Combine(templatesDir, "RegistrationTemplate.txt")),
             new RuntimeCompiler());
     }
 
