@@ -1,42 +1,25 @@
-using System.Text;
-
 namespace SpaceBattle.Lib;
 
 /// <summary>
-/// Generates C# source code for a single adapter class implementing a role interface over <see cref="IUObject"/>.
+/// Generates C# source code for a single adapter class implementing a role interface over <see cref="IUObject"/>
+/// using a Scriban <c>.txt</c> template.
 /// </summary>
 public sealed class AdapterCodeBuilder : IAdapterCodeBuilder
 {
     private readonly INamingConventions _naming;
+    private readonly ScribanTemplateRenderer _renderer;
 
-    public AdapterCodeBuilder(INamingConventions naming)
+    public AdapterCodeBuilder(INamingConventions naming, string templatePath)
     {
         _naming = naming ?? throw new ArgumentNullException(nameof(naming));
+        _renderer = ScribanTemplateRenderer.FromFile(templatePath);
     }
 
     public string Build(AdapterInterfaceMetadata adapter)
     {
         ArgumentNullException.ThrowIfNull(adapter);
 
-        var adapterName = _naming.GetAdapterName(adapter.InterfaceType);
-        var interfaceFullName = TypeNameFormatter.Format(adapter.InterfaceType);
-        var uObjectFullName = TypeNameFormatter.Format(typeof(IUObject));
-
-        var sb = new StringBuilder();
-        sb.AppendLine("using System;");
-        sb.AppendLine("using App;");
-        sb.AppendLine();
-        sb.AppendLine("namespace Generated");
-        sb.AppendLine("{");
-        sb.AppendLine($"    public class {adapterName} : {interfaceFullName}");
-        sb.AppendLine("    {");
-        sb.AppendLine($"        private readonly {uObjectFullName} _item;");
-        sb.AppendLine();
-        sb.AppendLine($"        public {adapterName}({uObjectFullName} obj)");
-        sb.AppendLine("        {");
-        sb.AppendLine("            _item = obj;");
-        sb.AppendLine("        }");
-
+        var properties = new List<AdapterPropertyModel>();
         foreach (var prop in adapter.Properties)
         {
             if (!prop.CanRead && !prop.CanWrite)
@@ -44,29 +27,35 @@ public sealed class AdapterCodeBuilder : IAdapterCodeBuilder
                 continue;
             }
 
-            var propTypeName = TypeNameFormatter.Format(prop.PropertyType);
-            sb.AppendLine();
-            sb.AppendLine($"        public {propTypeName} {prop.Name}");
-            sb.AppendLine("        {");
-
-            if (prop.CanRead)
-            {
-                var getKey = _naming.GetPropertyGetKey(prop.Name);
-                sb.AppendLine($"            get => Ioc.Resolve<{propTypeName}>(\"{getKey}\", _item);");
-            }
-
-            if (prop.CanWrite)
-            {
-                var setKey = _naming.GetPropertySetKey(prop.Name);
-                sb.AppendLine($"            set => Ioc.Resolve<App.ICommand>(\"{setKey}\", _item, value).Execute();");
-            }
-
-            sb.AppendLine("        }");
+            properties.Add(new AdapterPropertyModel(
+                Name: prop.Name,
+                TypeName: TypeNameFormatter.Format(prop.PropertyType),
+                CanRead: prop.CanRead,
+                CanWrite: prop.CanWrite,
+                GetKey: _naming.GetPropertyGetKey(prop.Name),
+                SetKey: _naming.GetPropertySetKey(prop.Name)));
         }
 
-        sb.AppendLine("    }");
-        sb.AppendLine("}");
+        var model = new AdapterTemplateModel(
+            AdapterName: _naming.GetAdapterName(adapter.InterfaceType),
+            InterfaceFullName: TypeNameFormatter.Format(adapter.InterfaceType),
+            UObjectFullName: TypeNameFormatter.Format(typeof(IUObject)),
+            Properties: properties);
 
-        return sb.ToString();
+        return _renderer.Render(model);
     }
+
+    private sealed record AdapterTemplateModel(
+        string AdapterName,
+        string InterfaceFullName,
+        string UObjectFullName,
+        IReadOnlyList<AdapterPropertyModel> Properties);
+
+    private sealed record AdapterPropertyModel(
+        string Name,
+        string TypeName,
+        bool CanRead,
+        bool CanWrite,
+        string GetKey,
+        string SetKey);
 }
