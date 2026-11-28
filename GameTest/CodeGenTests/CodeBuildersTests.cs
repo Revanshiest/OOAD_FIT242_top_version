@@ -152,4 +152,22 @@ public class CodeBuildersTests
         Assert.Throws<FileNotFoundException>(() => new AdapterCodeBuilder(naming, missingPath));
         Assert.Throws<FileNotFoundException>(() => new RegistrationCodeBuilder([], naming, missingPath));
     }
+
+    [Fact]
+    public void Builders_ThrowInvalidOperationException_WhenTemplateHasSyntaxErrors()
+    {
+        var invalidTemplatePath = Path.Combine(Path.GetTempPath(), $"invalid_{Guid.NewGuid():N}.txt");
+        try
+        {
+            File.WriteAllText(invalidTemplatePath, "{{ for item in }}");
+            var naming = new NamingConventions();
+
+            Assert.Throws<InvalidOperationException>(() => new AdapterCodeBuilder(naming, invalidTemplatePath));
+            Assert.Throws<InvalidOperationException>(() => new RegistrationCodeBuilder([], naming, invalidTemplatePath));
+        }
+        finally
+        {
+            if (File.Exists(invalidTemplatePath)) File.Delete(invalidTemplatePath);
+        }
+    }
 }
