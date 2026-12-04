@@ -1,0 +1,27 @@
+using System;
+using App;
+
+namespace Generated
+{
+    public class {{ AdapterName }} : {{ InterfaceFullName }}
+    {
+        private readonly {{ UObjectFullName }} _item;
+
+        public {{ AdapterName }}({{ UObjectFullName }} obj)
+        {
+            _item = obj;
+        }
+{{ for prop in Properties }}
+
+        public {{ prop.TypeName }} {{ prop.Name }}
+        {
+{{ if prop.CanRead }}
+            get => Ioc.Resolve<{{ prop.TypeName }}>("{{ prop.GetKey }}", _item);
+{{ end }}
+{{ if prop.CanWrite }}
+            set => Ioc.Resolve<App.ICommand>("{{ prop.SetKey }}", _item, value).Execute();
+{{ end }}
+        }
+{{ end }}
+    }
+}

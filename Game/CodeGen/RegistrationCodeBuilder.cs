@@ -1,0 +1,88 @@
+namespace SpaceBattle.Lib;
+
+/// <summary>
+/// Generates the static <c>Generated.DependencyRegistrar</c> class that registers all adapters
+/// and command factories into IoC without reflection using a Scriban <c>.txt</c> template.
+/// </summary>
+public sealed class RegistrationCodeBuilder : IRegistrationCodeBuilder
+{
+    private readonly IReadOnlyList<IParameterResolutionRule> _rules;
+    private readonly INamingConventions _naming;
+    private readonly ScribanTemplateRenderer _renderer;
+
+    public RegistrationCodeBuilder(
+        IReadOnlyList<IParameterResolutionRule> rules,
+        INamingConventions naming,
+        string templatePath)
+    {
+        _rules = rules ?? throw new ArgumentNullException(nameof(rules));
+        _naming = naming ?? throw new ArgumentNullException(nameof(naming));
+        _renderer = ScribanTemplateRenderer.FromFile(templatePath);
+    }
+
+    public string Build(
+        IReadOnlyList<AdapterInterfaceMetadata> adapters,
+        IReadOnlyList<CommandMetadata> commands)
+    {
+        ArgumentNullException.ThrowIfNull(adapters);
+        ArgumentNullException.ThrowIfNull(commands);
+
+        var adapterModels = new List<AdapterRegistrationModel>(adapters.Count);
+        foreach (var adapter in adapters)
+        {
+            adapterModels.Add(new AdapterRegistrationModel(
+                Key: _naming.GetAdapterIoCKey(adapter.InterfaceType),
+                AdapterName: _naming.GetAdapterName(adapter.InterfaceType)));
+        }
+
+        var commandModels = new List<CommandRegistrationModel>(commands.Count);
+        foreach (var command in commands)
+        {
+            var paramExpressions = new List<string>(command.ConstructorParameters.Count);
+            foreach (var parameter in command.ConstructorParameters)
+            {
+                paramExpressions.Add(ResolveParameterExpression(parameter));
+            }
+
+            commandModels.Add(new CommandRegistrationModel(
+                Key: _naming.GetCommandIoCKey(command.CommandType),
+                FullName: TypeNameFormatter.Format(command.CommandType),
+                Parameters: paramExpressions));
+        }
+
+        var model = new RegistrationTemplateModel(
+            UObjectFullName: TypeNameFormatter.Format(typeof(IUObject)),
+            Adapters: adapterModels,
+            Commands: commandModels);
+
+        return _renderer.Render(model);
+    }
+
+    private string ResolveParameterExpression(ParameterMetadata parameter)
+    {
+        foreach (var rule in _rules)
+        {
+            if (rule.CanResolve(parameter))
+            {
+                return rule.BuildArgumentExpression(parameter);
+            }
+        }
+
+        throw new InvalidOperationException(
+            $"No parameter resolution rule matched parameter '{parameter.Index}' of type '{parameter.ParameterType.FullName}'.");
+    }
+
+    private sealed record RegistrationTemplateModel(
+        string UObjectFullName,
+        IReadOnlyList<AdapterRegistrationModel> Adapters,
+        IReadOnlyList<CommandRegistrationModel> Commands);
+
+    private sealed record AdapterRegistrationModel(
+        string Key,
+        string AdapterName);
+
+    private sealed record CommandRegistrationModel(
+        string Key,
+        string FullName,
+        IReadOnlyList<string> Parameters);
+}
