@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -22,10 +23,14 @@ public sealed class RuntimeCompilationException : Exception
 }
 
 /// <summary>
-/// Compiles generated C# source files into an in-memory <see cref="Assembly"/> using Roslyn.
+/// Compiles generated C# source files into an in-memory <see cref="Assembly"/> using Roslyn,
+/// caching compiled assemblies by source content and resolving references via
+/// <c>TRUSTED_PLATFORM_ASSEMBLIES</c> and explicit assemblies.
 /// </summary>
 public sealed class RuntimeCompiler : IRuntimeCompiler
 {
+    private readonly ConcurrentDictionary<string, Assembly> _cache = new(StringComparer.Ordinal);
+
     public Assembly Compile(
         IReadOnlyList<string> sources,
         string? assemblyName = null,
@@ -33,6 +38,15 @@ public sealed class RuntimeCompiler : IRuntimeCompiler
     {
         ArgumentNullException.ThrowIfNull(sources);
 
+        var cacheKey = $"{assemblyName ?? string.Empty}\0{string.Join("\0", sources)}";
+        return _cache.GetOrAdd(cacheKey, _ => CompileCore(sources, assemblyName, additionalAssemblies));
+    }
+
+    private static Assembly CompileCore(
+        IReadOnlyList<string> sources,
+        string? assemblyName,
+        IEnumerable<Assembly>? additionalAssemblies)
+    {
         var syntaxTrees = sources
             .Select((src, idx) => CSharpSyntaxTree.ParseText(
                 src,
@@ -55,7 +69,7 @@ public sealed class RuntimeCompiler : IRuntimeCompiler
         if (!emitResult.Success)
         {
             var errors = emitResult.Diagnostics
-                .Where(d => d.Severity == DiagnosticSeverity.Error || d.IsWarningAsError)
+                .Where(d => d.Severity == DiagnosticSeverity.Error)
                 .ToList();
 
             var messageBuilder = new StringBuilder();
@@ -81,19 +95,13 @@ public sealed class RuntimeCompiler : IRuntimeCompiler
 
     private static List<MetadataReference> CollectMetadataReferences(IEnumerable<Assembly>? additionalAssemblies)
     {
-        var locations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var references = new List<MetadataReference>();
+        var candidatePaths = new List<string>();
 
         void AddAssembly(Assembly asm)
         {
-            if (asm.IsDynamic || string.IsNullOrWhiteSpace(asm.Location) || !File.Exists(asm.Location))
+            if (!string.IsNullOrWhiteSpace(asm.Location))
             {
-                return;
-            }
-
-            if (locations.Add(asm.Location))
-            {
-                references.Add(MetadataReference.CreateFromFile(asm.Location));
+                candidatePaths.Add(asm.Location);
             }
         }
 
@@ -101,11 +109,6 @@ public sealed class RuntimeCompiler : IRuntimeCompiler
         AddAssembly(typeof(App.Ioc).Assembly);
         AddAssembly(typeof(App.ICommand).Assembly);
         AddAssembly(typeof(IUObject).Assembly);
-
-        foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-        {
-            AddAssembly(asm);
-        }
 
         if (additionalAssemblies is not null)
         {
@@ -115,6 +118,14 @@ public sealed class RuntimeCompiler : IRuntimeCompiler
             }
         }
 
-        return references;
+        var trusted = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+        candidatePaths.AddRange(trusted);
+
+        return candidatePaths
+            .Where(File.Exists)
+            .GroupBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
+            .Select(g => (MetadataReference)MetadataReference.CreateFromFile(g.First()))
+            .ToList();
     }
 }

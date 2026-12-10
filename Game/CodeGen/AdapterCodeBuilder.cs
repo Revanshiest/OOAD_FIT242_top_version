@@ -7,12 +7,12 @@ namespace SpaceBattle.Lib;
 public sealed class AdapterCodeBuilder : IAdapterCodeBuilder
 {
     private readonly INamingConventions _naming;
-    private readonly ScribanTemplateRenderer _renderer;
+    private readonly ITemplateRenderer _renderer;
 
-    public AdapterCodeBuilder(INamingConventions naming, string templatePath)
+    public AdapterCodeBuilder(INamingConventions naming, ITemplateRenderer renderer)
     {
         _naming = naming ?? throw new ArgumentNullException(nameof(naming));
-        _renderer = ScribanTemplateRenderer.FromFile(templatePath);
+        _renderer = renderer ?? throw new ArgumentNullException(nameof(renderer));
     }
 
     public string Build(AdapterInterfaceMetadata adapter)

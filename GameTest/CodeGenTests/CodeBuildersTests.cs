@@ -37,7 +37,7 @@ public class CodeBuildersTests
             ]);
 
         var naming = new NamingConventions();
-        var code = new AdapterCodeBuilder(naming, AdapterTemplatePath).Build(metadata);
+        var code = new AdapterCodeBuilder(naming, ScribanTemplateRenderer.FromFile(AdapterTemplatePath)).Build(metadata);
 
         var expectedAdapterName = naming.GetAdapterName(typeof(ITestActor));
         var expectedInterface = TypeNameFormatter.Format(typeof(ITestActor));
@@ -66,7 +66,7 @@ public class CodeBuildersTests
         var code = new RegistrationCodeBuilder(
             [new AdapterParameterRule(naming), new DirectCastParameterRule()],
             naming,
-            RegistrationTemplatePath).Build([adapter], [mixedCmd, noArgCmd]);
+            ScribanTemplateRenderer.FromFile(RegistrationTemplatePath)).Build([adapter], [mixedCmd, noArgCmd]);
 
         Assert.Contains("public static class DependencyRegistrar", code);
         Assert.Contains($"\"{naming.GetAdapterIoCKey(typeof(ITestActor))}\"", code);
@@ -81,7 +81,7 @@ public class CodeBuildersTests
     public void RegistrationCodeBuilder_ThrowsWhenNoRuleMatches()
     {
         var naming = new NamingConventions();
-        var builder = new RegistrationCodeBuilder([], naming, RegistrationTemplatePath);
+        var builder = new RegistrationCodeBuilder([], naming, ScribanTemplateRenderer.FromFile(RegistrationTemplatePath));
         var cmd = new CommandMetadata(
             typeof(TestActorCommand),
             [new ParameterMetadata(0, typeof(ITestActor), true)]);
@@ -93,13 +93,17 @@ public class CodeBuildersTests
     public void BuildersAndRules_ThrowArgumentNullException_WhenDependenciesAreNull()
     {
         var naming = new NamingConventions();
+        var adapterRenderer = ScribanTemplateRenderer.FromFile(AdapterTemplatePath);
+        var regRenderer = ScribanTemplateRenderer.FromFile(RegistrationTemplatePath);
 
         Assert.Throws<ArgumentNullException>(() => new AdapterParameterRule(null!));
-        Assert.Throws<ArgumentNullException>(() => new AdapterCodeBuilder(null!, AdapterTemplatePath));
+        Assert.Throws<ArgumentNullException>(() => new AdapterCodeBuilder(null!, adapterRenderer));
         Assert.Throws<ArgumentNullException>(() => new AdapterCodeBuilder(naming, null!));
-        Assert.Throws<ArgumentNullException>(() => new RegistrationCodeBuilder(null!, naming, RegistrationTemplatePath));
-        Assert.Throws<ArgumentNullException>(() => new RegistrationCodeBuilder([], null!, RegistrationTemplatePath));
+        Assert.Throws<ArgumentNullException>(() => new RegistrationCodeBuilder(null!, naming, regRenderer));
+        Assert.Throws<ArgumentNullException>(() => new RegistrationCodeBuilder([], null!, regRenderer));
         Assert.Throws<ArgumentNullException>(() => new RegistrationCodeBuilder([], naming, null!));
+        Assert.Throws<ArgumentNullException>(() => ScribanTemplateRenderer.FromFile(null!));
+        Assert.Throws<ArgumentNullException>(() => adapterRenderer.Render(null!));
     }
 
     [Fact]
@@ -118,7 +122,7 @@ public class CodeBuildersTests
                 "// Custom registrar: adapters={{ Adapters.size }}, commands={{ Commands.size }}");
 
             var naming = new NamingConventions();
-            var adapterCode = new AdapterCodeBuilder(naming, adapterTemplatePath)
+            var adapterCode = new AdapterCodeBuilder(naming, ScribanTemplateRenderer.FromFile(adapterTemplatePath))
                 .Build(new AdapterInterfaceMetadata(
                     typeof(ITestActor),
                     [new PropertyMetadata("Score", typeof(int), true, false)]));
@@ -126,7 +130,7 @@ public class CodeBuildersTests
             var regCode = new RegistrationCodeBuilder(
                 [new AdapterParameterRule(naming), new DirectCastParameterRule()],
                 naming,
-                registrationTemplatePath)
+                ScribanTemplateRenderer.FromFile(registrationTemplatePath))
                 .Build(
                     [new AdapterInterfaceMetadata(typeof(ITestActor), [])],
                     [new CommandMetadata(typeof(TestNoArgCommand), [])]);
@@ -144,26 +148,22 @@ public class CodeBuildersTests
     }
 
     [Fact]
-    public void Builders_ThrowFileNotFoundException_WhenTemplateFileDoesNotExist()
+    public void ScribanTemplateRenderer_ThrowsFileNotFoundException_WhenTemplateFileDoesNotExist()
     {
-        var naming = new NamingConventions();
         var missingPath = Path.Combine(Path.GetTempPath(), $"missing_{Guid.NewGuid():N}.txt");
 
-        Assert.Throws<FileNotFoundException>(() => new AdapterCodeBuilder(naming, missingPath));
-        Assert.Throws<FileNotFoundException>(() => new RegistrationCodeBuilder([], naming, missingPath));
+        Assert.Throws<FileNotFoundException>(() => ScribanTemplateRenderer.FromFile(missingPath));
     }
 
     [Fact]
-    public void Builders_ThrowInvalidOperationException_WhenTemplateHasSyntaxErrors()
+    public void ScribanTemplateRenderer_ThrowsInvalidOperationException_WhenTemplateHasSyntaxErrors()
     {
         var invalidTemplatePath = Path.Combine(Path.GetTempPath(), $"invalid_{Guid.NewGuid():N}.txt");
         try
         {
             File.WriteAllText(invalidTemplatePath, "{{ for item in }}");
-            var naming = new NamingConventions();
 
-            Assert.Throws<InvalidOperationException>(() => new AdapterCodeBuilder(naming, invalidTemplatePath));
-            Assert.Throws<InvalidOperationException>(() => new RegistrationCodeBuilder([], naming, invalidTemplatePath));
+            Assert.Throws<InvalidOperationException>(() => ScribanTemplateRenderer.FromFile(invalidTemplatePath));
         }
         finally
         {

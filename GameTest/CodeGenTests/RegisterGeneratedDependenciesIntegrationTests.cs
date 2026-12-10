@@ -7,8 +7,20 @@ using Moq;
 
 namespace SpaceBattle.Lib.Test;
 
-public class RegisterGeneratedDependenciesIntegrationTests
+public class RegisterGeneratedDependenciesIntegrationTests : IDisposable
 {
+    public RegisterGeneratedDependenciesIntegrationTests()
+    {
+        new InitCommand().Execute();
+        var scope = Ioc.Resolve<object>("IoC.Scope.Create");
+        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", scope).Execute();
+    }
+
+    public void Dispose()
+    {
+        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Clear").Execute();
+    }
+
     private static RegisterGeneratedDependenciesCommand CreateCommand(Assembly targetAssembly)
     {
         var naming = new NamingConventions();
@@ -16,21 +28,19 @@ public class RegisterGeneratedDependenciesIntegrationTests
         return new RegisterGeneratedDependenciesCommand(
             targetAssembly,
             new MetadataScanner(),
-            new AdapterCodeBuilder(naming, Path.Combine(templatesDir, "AdapterTemplate.txt")),
+            new AdapterCodeBuilder(
+                naming,
+                ScribanTemplateRenderer.FromFile(Path.Combine(templatesDir, "AdapterTemplate.txt"))),
             new RegistrationCodeBuilder(
                 [new AdapterParameterRule(naming), new DirectCastParameterRule()],
                 naming,
-                Path.Combine(templatesDir, "RegistrationTemplate.txt")),
+                ScribanTemplateRenderer.FromFile(Path.Combine(templatesDir, "RegistrationTemplate.txt"))),
             new RuntimeCompiler());
     }
 
     [Fact]
     public void EndToEnd_ScansRealGameAssembly_CompilesAndExecutesMoveCommand()
     {
-        new InitCommand().Execute();
-        var scope = Ioc.Resolve<object>("IoC.Scope.Create");
-        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", scope).Execute();
-
         var position = new Vector(10, 20);
         var speed = new Vector(3, -5);
 
@@ -69,10 +79,6 @@ public class RegisterGeneratedDependenciesIntegrationTests
     [Fact]
     public void EndToEnd_MultiParamMixedCommand_CompilesAndExecutes()
     {
-        new InitCommand().Execute();
-        var scope = Ioc.Resolve<object>("IoC.Scope.Create");
-        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", scope).Execute();
-
         const string sampleSource = @"
 using SpaceBattle.Lib;
 
@@ -221,6 +227,19 @@ namespace Generated
 
         Assert.NotEmpty(ex.Diagnostics);
         Assert.Single(ex.Sources);
+    }
+
+    [Fact]
+    public void RuntimeCompiler_CachesCompiledAssembly_AndSkipsInMemoryAdditionalReferences()
+    {
+        var compiler = new RuntimeCompiler();
+        var inMemoryAsm = compiler.Compile(["public class Helper { }"]);
+        var sources = new[] { "public class CachedSample { }" };
+
+        var first = compiler.Compile(sources, additionalAssemblies: [inMemoryAsm]);
+        var second = compiler.Compile(sources);
+
+        Assert.Same(first, second);
     }
 
     [Fact]

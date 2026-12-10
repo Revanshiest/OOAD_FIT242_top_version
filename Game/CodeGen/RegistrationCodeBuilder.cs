@@ -8,16 +8,16 @@ public sealed class RegistrationCodeBuilder : IRegistrationCodeBuilder
 {
     private readonly IReadOnlyList<IParameterResolutionRule> _rules;
     private readonly INamingConventions _naming;
-    private readonly ScribanTemplateRenderer _renderer;
+    private readonly ITemplateRenderer _renderer;
 
     public RegistrationCodeBuilder(
         IReadOnlyList<IParameterResolutionRule> rules,
         INamingConventions naming,
-        string templatePath)
+        ITemplateRenderer renderer)
     {
         _rules = rules ?? throw new ArgumentNullException(nameof(rules));
         _naming = naming ?? throw new ArgumentNullException(nameof(naming));
-        _renderer = ScribanTemplateRenderer.FromFile(templatePath);
+        _renderer = renderer ?? throw new ArgumentNullException(nameof(renderer));
     }
 
     public string Build(

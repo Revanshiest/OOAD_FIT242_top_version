@@ -6,7 +6,7 @@ namespace SpaceBattle.Lib;
 /// <summary>
 /// Parses and renders Scriban templates loaded from <c>.txt</c> files.
 /// </summary>
-internal sealed class ScribanTemplateRenderer
+public sealed class ScribanTemplateRenderer : ITemplateRenderer
 {
     private readonly Template _template;
 

@@ -11,7 +11,10 @@
 ---
 
 ## 2. Зависимости и инфраструктура
-- В [SpaceBattle.Lib.csproj](../../Game/SpaceBattle.Lib.csproj) добавлен NuGet-пакет `Microsoft.CodeAnalysis.CSharp` версии `5.12.0`.
+- В [SpaceBattle.Lib.csproj](../../Game/SpaceBattle.Lib.csproj) добавлены NuGet-пакеты:
+  - `Microsoft.CodeAnalysis.CSharp` (`5.12.0`) — динамическая компиляция сгенерированного кода в память;
+  - `Scriban` (`7.6.1`) — рендеринг текстовых `.txt`-шаблонов для адаптеров и регистратора;
+  - включено копирование шаблонов `CodeGen\Templates\*.txt` в выходную директорию.
 
 ---
 
@@ -24,6 +27,7 @@
 - [IAdapterCodeBuilder.cs](../../Game/Interface/IAdapterCodeBuilder.cs) — контракт генерации исходного кода класса-адаптера.
 - [IRegistrationCodeBuilder.cs](../../Game/Interface/IRegistrationCodeBuilder.cs) — контракт генерации статического класса `Generated.DependencyRegistrar`.
 - [IRuntimeCompiler.cs](../../Game/Interface/IRuntimeCompiler.cs) — контракт динамической Roslyn-компиляции исходников в in-memory сборку.
+- [ITemplateRenderer.cs](../../Game/Interface/ITemplateRenderer.cs) — абстракция рендеринга шаблонов по модели данных.
 
 ### Реализация конвейера (`Game/CodeGen/`)
 1. **[NamingConventions.cs](../../Game/CodeGen/NamingConventions.cs)** (`NamingConventions : INamingConventions`)  
@@ -41,13 +45,15 @@
    - `AdapterParameterRule` — генерирует `Ioc.Resolve<{Type}>("{AdapterKey}", args[{Index}])`.
    - `DirectCastParameterRule` — генерирует `({Type})args[{Index}]`.
 6. **[AdapterCodeBuilder.cs](../../Game/CodeGen/AdapterCodeBuilder.cs)** (`AdapterCodeBuilder : IAdapterCodeBuilder`)  
-   Генерирует классы `Generated.{AdapterName}` с полями `IUObject _item`, геттерами `Ioc.Resolve<T>("Properties.{Prop}", _item)` и сеттерами `Ioc.Resolve<App.ICommand>("Properties.{Prop}.Set", _item, value).Execute()`.
+   Генерирует классы `Generated.{AdapterName}` по шаблону [AdapterTemplate.txt](../../Game/CodeGen/Templates/AdapterTemplate.txt) через `ITemplateRenderer`: поля `IUObject _item`, геттеры `Ioc.Resolve<T>("Properties.{Prop}", _item)` и сеттеры `Ioc.Resolve<App.ICommand>("Properties.{Prop}.Set", _item, value).Execute()`.
 7. **[RegistrationCodeBuilder.cs](../../Game/CodeGen/RegistrationCodeBuilder.cs)** (`RegistrationCodeBuilder : IRegistrationCodeBuilder`)  
-   Генерирует `Generated.DependencyRegistrar.RegisterAll()` с регистрациями адаптеров и фабрик команд (включая конструкторы без параметров и многопараметрические конструкторы).
-8. **[RuntimeCompiler.cs](../../Game/CodeGen/RuntimeCompiler.cs)** (`RuntimeCompiler : IRuntimeCompiler`)  
-   Компилирует все сгенерированные исходники за один проход через `CSharpCompilation` в in-memory сборку (`Assembly.Load`), автоматически собирая `MetadataReference` из домена приложения и переданных сборок. При ошибках компиляции выбрасывает `RuntimeCompilationException` с диагностиками Roslyn и исходным кодом.
-9. **[RegisterGeneratedDependenciesCommand.cs](../../Game/CodeGen/RegisterGeneratedDependenciesCommand.cs)** (`RegisterGeneratedDependenciesCommand : ICommand`)  
-   Оркестрирует полный цикл: сканирование → генерация кода адаптеров и регистратора → компиляция → вызов `Generated.DependencyRegistrar.RegisterAll()`.
+   Генерирует `Generated.DependencyRegistrar.RegisterAll()` по шаблону [RegistrationTemplate.txt](../../Game/CodeGen/Templates/RegistrationTemplate.txt) через `ITemplateRenderer` с регистрациями адаптеров и фабрик команд (включая конструкторы без параметров и многопараметрические конструкторы).
+8. **[ScribanTemplateRenderer.cs](../../Game/CodeGen/ScribanTemplateRenderer.cs)** (`ScribanTemplateRenderer : ITemplateRenderer`)  
+   Загружает `.txt`-шаблоны `Scriban` из файла и рендерит их со строгой проверкой переменных (`StrictVariables = true`).
+9. **[RuntimeCompiler.cs](../../Game/CodeGen/RuntimeCompiler.cs)** (`RuntimeCompiler : IRuntimeCompiler`)  
+   Компилирует все сгенерированные исходники за один проход через `CSharpCompilation` в in-memory сборку (`Assembly.Load`), кэширует скомпилированные сборки по исходному коду и имени (`ConcurrentDictionary<string, Assembly>`), а `MetadataReference` собирает из `TRUSTED_PLATFORM_ASSEMBLIES`, базовых и переданных сборок с дедупликацией по имени файла (пропуская отсутствующие и in-memory сборки). При ошибках компиляции выбрасывает `RuntimeCompilationException` с диагностиками Roslyn и исходным кодом.
+10. **[RegisterGeneratedDependenciesCommand.cs](../../Game/CodeGen/RegisterGeneratedDependenciesCommand.cs)** (`RegisterGeneratedDependenciesCommand : ICommand`)  
+    Оркестрирует полный цикл: сканирование → генерация кода адаптеров и регистратора → компиляция → вызов `Generated.DependencyRegistrar.RegisterAll()`.
 
 ---
 
@@ -57,14 +63,14 @@
 - [NamingConventionsTests.cs](../../GameTest/CodeGenTests/NamingConventionsTests.cs) — проверка правил именования, вложенных классов и типов с `FullName == null`.
 - [TypeNameFormatterTests.cs](../../GameTest/CodeGenTests/TypeNameFormatterTests.cs) — примитивы, `void`, `T`, `Nullable<T>`, массивы, generics и вложенные generics.
 - [MetadataScannerTests.cs](../../GameTest/CodeGenTests/MetadataScannerTests.cs) — фильтрация команд и интерфейсов, конструкторы с `0..N` параметрами, приватные конструкторы, `additionalExcludedInterfaces`, `customAdapterFilter`, `System`-интерфейсы, глобальный namespace и write-only свойства.
-- [CodeBuildersTests.cs](../../GameTest/CodeGenTests/CodeBuildersTests.cs) — проверка генерируемого кода `AdapterCodeBuilder` и `RegistrationCodeBuilder`, отсутствие публичных акцессоров, исключение при отсутствии подходящего правила, `ArgumentNullException` в конструкторах.
-- [RegisterGeneratedDependenciesIntegrationTests.cs](../../GameTest/CodeGenTests/RegisterGeneratedDependenciesIntegrationTests.cs) — сквозные тесты на реальной сборке `SpaceBattle.Lib` (`MoveCommand`) и на динамически собранной тестовой сборке (`AccelerateCommand(IAcceleratable, int)`), тест оркестратора с моками абстракций, проверка `RuntimeCompilationException` и ошибок отсутствующего `DependencyRegistrar` / `RegisterAll`.
+- [CodeBuildersTests.cs](../../GameTest/CodeGenTests/CodeBuildersTests.cs) — проверка генерируемого кода `AdapterCodeBuilder` и `RegistrationCodeBuilder` (включая кастомные `.txt`-шаблоны через `ScribanTemplateRenderer.FromFile`), отсутствие публичных акцессоров, исключение при отсутствии подходящего правила, ошибки парсинга/отсутствия файла шаблона и `ArgumentNullException` в конструкторах.
+- [RegisterGeneratedDependenciesIntegrationTests.cs](../../GameTest/CodeGenTests/RegisterGeneratedDependenciesIntegrationTests.cs) — сквозные тесты (с изоляцией скоупа через `IDisposable`) на реальной сборке `SpaceBattle.Lib` (`MoveCommand`) и на динамически собранной тестовой сборке (`AccelerateCommand(IAcceleratable, int)`), тест оркестратора с моками абстракций, проверка кэширования `RuntimeCompiler`, `RuntimeCompilationException` и ошибок отсутствующего `DependencyRegistrar` / `RegisterAll`.
 - [VectorTests.cs](../../GameTest/DataTests/VectorTests.cs) — дополнены проверки `==` для совпадения ссылок и `null`.
 
 ### Результаты запуска
-Команда: `dotnet test GameTest\SpaceBattle.Lib.Test.csproj /p:CollectCoverage=true`
+Команда: `dotnet test GameTest/SpaceBattle.Lib.Test.csproj -c Release --no-build /p:CollectCoverage=true /p:Threshold=100 /p:ThresholdType=line`
 
-- **Пройдено тестов:** 86 из 86 (0 ошибок, 0 пропущено).
+- **Пройдено тестов:** 90 из 90 (0 ошибок, 0 пропущено).
 - **Покрытие `SpaceBattle.Lib`:**
 
 | Модуль | Line | Branch | Method |
