@@ -32,7 +32,7 @@
 ## Паттерны проекта
 - **IoC (`App.Ioc`, `App.Scopes.InitCommand`):** не заменять на `Microsoft.Extensions.DependencyInjection`.
   - Регистр важен: класс — `Ioc`, встроенные ключи — `"IoC.Register"`, `"IoC.Scope.Create"`, `"IoC.Scope.Create.Empty"`, `"IoC.Scope.Current"`, `"IoC.Scope.Current.Set"`, `"IoC.Scope.Current.Clear"`.
-  - Регистрация: `Ioc.Resolve<ICommand>("IoC.Register", "key", (object[] args) => ...).Execute();` (у `Register`, `Set`, `Clear` обязателен `.Execute()`).
+  - Регистрация: `Ioc.Resolve<App.ICommand>("IoC.Register", "key", (object[] args) => ...).Execute();` (у `Register`, `Set`, `Clear` обязателен `.Execute()`).
   - Не регистрировать один ключ дважды в одном скоупе (`IDictionary.Add` бросит `ArgumentException`) — переопределять через дочерний скоуп.
 - **Command (`App.ICommand`):** игровые действия реализуются через `Execute()`, без скрытых глобальных зависимостей.
 - **Adapter и кодогенерация (`IUObject`, `IRuntimeCompiler`):** игровые объекты представлены через `IUObject`, а адаптеры к узким интерфейсам генерируются в рантайме и компилируются в память через Roslyn (`RuntimeCompiler`).
@@ -41,13 +41,13 @@
 
 ## Тестирование (`xUnit` + `Moq`)
 - Покрывать каждую новую команду и стратегию IoC: успешный сценарий, граничные случаи и исключения; не допускать предупреждений `Nullable`.
-- Изоляция скоупов (xUnit запускает тестовые классы параллельно, скоупы хранятся в `ThreadLocal`): в конструкторе теста вызывать `new InitCommand().Execute()`, создавать и активировать свой скоуп (`IoC.Scope.Create` + `IoC.Scope.Current.Set`), а в `IDisposable.Dispose()` вызывать `IoC.Scope.Current.Clear`. Не засорять `rootScope` и не переключать потоки через `async/await` внутри синхронного скоупа.
+- Изоляция скоупов (xUnit запускает тестовые классы параллельно, скоупы хранятся в `ThreadLocal`): в конструкторе теста вызывать `new InitCommand().Execute()`, создавать и активировать свой скоуп (`Ioc.Resolve<object>("IoC.Scope.Create")` + `Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", scope).Execute()`), а в `IDisposable.Dispose()` вызывать `Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Clear").Execute()`. Не засорять `rootScope` и не переключать потоки через `async/await` внутри синхронного скоупа.
 - Отсутствующая зависимость бросает `Exception("The root scope has no a parent scope.")`.
 - Цель покрытия — **100%** (CI в `.github/workflows/` жёстко падает ниже 90% и публикует отчёт в PR). Не использовать `[ExcludeFromCodeCoverage]` и пустые тесты без `Assert` ради обхода порога.
 
 ## Ограничения и Git
 - Не добавлять NuGet-пакеты и не менять сигнатуры публичных интерфейсов в `Game/` без согласования.
-- Перед завершением задачи обязательно прогнать `dotnet format --verify-no-changes`, `dotnet build SpaceBattle.sln -c Release` и проверку покрытия (не коммитить временную папку `coverage/`, если она создавалась локально).
+- Перед завершением задачи обязательно прогнать `dotnet format --verify-no-changes`, `dotnet build SpaceBattle.sln -c Release` и проверку покрытия (не коммитить временные артефакты покрытия: файл `GameTest/coverage.json` и папку `coverage/`).
 - Не делать `git push`, не переключать ветки и не переписывать историю без разрешения.
 
 ## Режим работы
