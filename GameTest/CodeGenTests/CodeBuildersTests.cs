@@ -41,8 +41,12 @@ public class CodeBuildersTests
 
         var expectedAdapterName = naming.GetAdapterName(typeof(ITestActor));
         var expectedInterface = TypeNameFormatter.Format(typeof(ITestActor));
+        var expectedFactoryName = naming.GetAdapterFactoryName(typeof(ITestActor));
 
         Assert.Contains($"public class {expectedAdapterName} : {expectedInterface}", code);
+        Assert.Contains($"public sealed class {expectedFactoryName} : IAdapterFactory<{expectedInterface}>", code);
+        Assert.Contains($"public {expectedInterface} Create(SpaceBattle.Lib.IUObject obj)", code);
+        Assert.Contains($"return new {expectedAdapterName}(obj);", code);
         Assert.Contains("get => Ioc.Resolve<System.Int32>(\"Properties.Score\", _item);", code);
         Assert.Contains("set => Ioc.Resolve<App.ICommand>(\"Properties.Score.Set\", _item, value).Execute();", code);
         Assert.Contains("get => Ioc.Resolve<System.String>(\"Properties.Title\", _item);", code);
@@ -70,7 +74,9 @@ public class CodeBuildersTests
 
         Assert.Contains("public static class DependencyRegistrar", code);
         Assert.Contains($"\"{naming.GetAdapterIoCKey(typeof(ITestActor))}\"", code);
-        Assert.Contains($"new Generated.{naming.GetAdapterName(typeof(ITestActor))}((SpaceBattle.Lib.IUObject)args[0])", code);
+        Assert.Contains($"\"{naming.GetAdapterFactoryIoCKey(typeof(ITestActor))}\"", code);
+        Assert.Contains($"Ioc.Resolve<IAdapterFactory<{TypeNameFormatter.Format(typeof(ITestActor))}>>(\"{naming.GetAdapterFactoryIoCKey(typeof(ITestActor))}\").Create((SpaceBattle.Lib.IUObject)args[0])", code);
+        Assert.DoesNotContain($"new Generated.{naming.GetAdapterName(typeof(ITestActor))}((", code);
         Assert.Contains($"\"{naming.GetCommandIoCKey(typeof(TestActorCommand))}\"", code);
         Assert.Contains($"Ioc.Resolve<{TypeNameFormatter.Format(typeof(ITestActor))}>(\"{naming.GetAdapterIoCKey(typeof(ITestActor))}\", args[0])", code);
         Assert.Contains("(System.Int32)args[1]", code);

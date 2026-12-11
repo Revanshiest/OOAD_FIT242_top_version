@@ -1,5 +1,6 @@
 using System;
 using App;
+using SpaceBattle.Lib;
 
 namespace Generated
 {
@@ -23,5 +24,13 @@ namespace Generated
 {{ end }}
         }
 {{ end }}
+    }
+
+    public sealed class {{ FactoryName }} : IAdapterFactory<{{ InterfaceFullName }}>
+    {
+        public {{ InterfaceFullName }} Create({{ UObjectFullName }} obj)
+        {
+            return new {{ AdapterName }}(obj);
+        }
     }
 }

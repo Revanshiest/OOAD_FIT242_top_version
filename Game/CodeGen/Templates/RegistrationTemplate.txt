@@ -1,5 +1,6 @@
 using System;
 using App;
+using SpaceBattle.Lib;
 
 namespace Generated
 {
@@ -10,8 +11,14 @@ namespace Generated
 {{ for adapter in Adapters }}
             Ioc.Resolve<App.ICommand>(
                 "IoC.Register",
+                "{{ adapter.FactoryKey }}",
+                (object[] args) => new Generated.{{ adapter.FactoryName }}()
+            ).Execute();
+
+            Ioc.Resolve<App.ICommand>(
+                "IoC.Register",
                 "{{ adapter.Key }}",
-                (object[] args) => new Generated.{{ adapter.AdapterName }}(({{ UObjectFullName }})args[0])
+                (object[] args) => Ioc.Resolve<IAdapterFactory<{{ adapter.InterfaceFullName }}>>("{{ adapter.FactoryKey }}").Create(({{ UObjectFullName }})args[0])
             ).Execute();
 
 {{ end }}

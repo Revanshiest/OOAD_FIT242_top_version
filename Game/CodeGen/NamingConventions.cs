@@ -28,6 +28,17 @@ public sealed class NamingConventions : INamingConventions
         return $"Adapter.{SanitizeTypeName(interfaceType)}";
     }
 
+    public string GetAdapterFactoryName(Type interfaceType)
+    {
+        return $"{GetAdapterName(interfaceType)}Factory";
+    }
+
+    public string GetAdapterFactoryIoCKey(Type interfaceType)
+    {
+        ArgumentNullException.ThrowIfNull(interfaceType);
+        return $"AdapterFactory.{SanitizeTypeName(interfaceType)}";
+    }
+
     public string GetPropertyGetKey(string propertyName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(propertyName);

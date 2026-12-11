@@ -32,6 +32,13 @@ public class NamingConventionsTests
     }
 
     [Fact]
+    public void GetAdapterFactoryName_And_IoCKey_ReturnExpectedFormat()
+    {
+        Assert.Equal("SpaceBattle_Lib_IMovableAdapterFactory", _naming.GetAdapterFactoryName(typeof(IMovable)));
+        Assert.Equal("AdapterFactory.SpaceBattle_Lib_IMovable", _naming.GetAdapterFactoryIoCKey(typeof(IMovable)));
+    }
+
+    [Fact]
     public void GetPropertyKeys_ReturnExpectedFormat()
     {
         Assert.Equal("Properties.Location", _naming.GetPropertyGetKey("Location"));

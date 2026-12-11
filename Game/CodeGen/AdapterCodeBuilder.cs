@@ -2,7 +2,7 @@ namespace SpaceBattle.Lib;
 
 /// <summary>
 /// Generates C# source code for a single adapter class implementing a role interface over <see cref="IUObject"/>
-/// using a Scriban <c>.txt</c> template.
+/// and its factory using a Scriban <c>.txt</c> template.
 /// </summary>
 public sealed class AdapterCodeBuilder : IAdapterCodeBuilder
 {
@@ -38,6 +38,7 @@ public sealed class AdapterCodeBuilder : IAdapterCodeBuilder
 
         var model = new AdapterTemplateModel(
             AdapterName: _naming.GetAdapterName(adapter.InterfaceType),
+            FactoryName: _naming.GetAdapterFactoryName(adapter.InterfaceType),
             InterfaceFullName: TypeNameFormatter.Format(adapter.InterfaceType),
             UObjectFullName: TypeNameFormatter.Format(typeof(IUObject)),
             Properties: properties);
@@ -47,6 +48,7 @@ public sealed class AdapterCodeBuilder : IAdapterCodeBuilder
 
     private sealed record AdapterTemplateModel(
         string AdapterName,
+        string FactoryName,
         string InterfaceFullName,
         string UObjectFullName,
         IReadOnlyList<AdapterPropertyModel> Properties);

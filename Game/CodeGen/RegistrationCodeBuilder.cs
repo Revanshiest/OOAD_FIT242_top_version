@@ -1,8 +1,8 @@
 namespace SpaceBattle.Lib;
 
 /// <summary>
-/// Generates the static <c>Generated.DependencyRegistrar</c> class that registers all adapters
-/// and command factories into IoC without reflection using a Scriban <c>.txt</c> template.
+/// Generates the static <c>Generated.DependencyRegistrar</c> class that registers all adapters,
+/// adapter factories and command factories into IoC without reflection using a Scriban <c>.txt</c> template.
 /// </summary>
 public sealed class RegistrationCodeBuilder : IRegistrationCodeBuilder
 {
@@ -32,7 +32,9 @@ public sealed class RegistrationCodeBuilder : IRegistrationCodeBuilder
         {
             adapterModels.Add(new AdapterRegistrationModel(
                 Key: _naming.GetAdapterIoCKey(adapter.InterfaceType),
-                AdapterName: _naming.GetAdapterName(adapter.InterfaceType)));
+                FactoryKey: _naming.GetAdapterFactoryIoCKey(adapter.InterfaceType),
+                FactoryName: _naming.GetAdapterFactoryName(adapter.InterfaceType),
+                InterfaceFullName: TypeNameFormatter.Format(adapter.InterfaceType)));
         }
 
         var commandModels = new List<CommandRegistrationModel>(commands.Count);
@@ -79,7 +81,9 @@ public sealed class RegistrationCodeBuilder : IRegistrationCodeBuilder
 
     private sealed record AdapterRegistrationModel(
         string Key,
-        string AdapterName);
+        string FactoryKey,
+        string FactoryName,
+        string InterfaceFullName);
 
     private sealed record CommandRegistrationModel(
         string Key,

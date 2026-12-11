@@ -9,6 +9,8 @@ public interface INamingConventions
     string GetCommandIoCKey(Type commandType);
     string GetAdapterName(Type interfaceType);
     string GetAdapterIoCKey(Type interfaceType);
+    string GetAdapterFactoryName(Type interfaceType);
+    string GetAdapterFactoryIoCKey(Type interfaceType);
     string GetPropertyGetKey(string propertyName);
     string GetPropertySetKey(string propertyName);
 }
