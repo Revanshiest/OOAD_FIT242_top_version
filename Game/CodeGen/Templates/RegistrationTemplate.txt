@@ -1,0 +1,43 @@
+using System;
+using App;
+using SpaceBattle.Lib;
+
+namespace Generated
+{
+    public static class DependencyRegistrar
+    {
+        public static void RegisterAll()
+        {
+{{ for adapter in Adapters }}
+            Ioc.Resolve<App.ICommand>(
+                "IoC.Register",
+                "{{ adapter.FactoryKey }}",
+                (object[] args) => new Generated.{{ adapter.FactoryName }}()
+            ).Execute();
+
+            Ioc.Resolve<App.ICommand>(
+                "IoC.Register",
+                "{{ adapter.Key }}",
+                (object[] args) => Ioc.Resolve<IAdapterFactory<{{ adapter.InterfaceFullName }}>>("{{ adapter.FactoryKey }}").Create(({{ UObjectFullName }})args[0])
+            ).Execute();
+
+{{ end }}
+{{ for cmd in Commands }}
+            Ioc.Resolve<App.ICommand>(
+                "IoC.Register",
+                "{{ cmd.Key }}",
+{{ if cmd.Parameters.size == 0 }}
+                (object[] args) => new {{ cmd.FullName }}()
+{{ else }}
+                (object[] args) => new {{ cmd.FullName }}(
+{{ for param in cmd.Parameters }}
+                    {{ param }}{{ if !for.last }},{{ end }}
+{{ end }}
+                )
+{{ end }}
+            ).Execute();
+
+{{ end }}
+        }
+    }
+}
