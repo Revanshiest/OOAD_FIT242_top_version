@@ -136,6 +136,63 @@ public class GameSchedulerTests
     }
 
     [Fact]
+    public void RunPass_ProcessesMigrationMarkerInFifoOrder()
+    {
+        var (sessions, game, shipId) = SetupGame("game-1", CreateBuilder());
+        var ship = (PropertyBagObject)game.Items[shipId];
+        var placement = new GamePlacementService(shardCount: 2, maxGamesPerShard: 10);
+        placement.Assign(game.GameId);
+        game.Enqueue(Descriptor(game.GameId, shipId, "m1"));
+        placement.BeginMigration(game.GameId, targetShard: 1);
+        game.Enqueue(new CommandDescriptor(
+            game.GameId,
+            "system",
+            "migration",
+            GameScheduler.MigrationCommandType,
+            new Dictionary<string, object?>()));
+        game.Enqueue(Descriptor(game.GameId, shipId, "m2"));
+        var scheduler = new GameScheduler(
+            sessions,
+            CreateExecutor(),
+            commandsPerGamePerPass: 10,
+            activateScope: _ => { },
+            placement: placement);
+        sessions.CaptureGame(game);
+
+        scheduler.RunPass();
+
+        Assert.Equal(new Vector(2, 0), ship.getProperty("Pos"));
+        Assert.Empty(scheduler.Failures);
+        var moved = placement.GetPlacement(game.GameId);
+        Assert.Equal(1, moved.ShardId);
+        Assert.Equal(GamePlacementStatus.Active, moved.Status);
+    }
+
+    [Fact]
+    public void RunPass_RecordsMarkerFailureWithoutPlacementService()
+    {
+        var (sessions, game, _) = SetupGame("game-1", CreateBuilder());
+        game.Enqueue(new CommandDescriptor(
+            game.GameId,
+            "system",
+            "migration",
+            GameScheduler.MigrationCommandType,
+            new Dictionary<string, object?>()));
+        var scheduler = new GameScheduler(
+            sessions,
+            CreateExecutor(),
+            commandsPerGamePerPass: 1,
+            activateScope: _ => { });
+        sessions.CaptureGame(game);
+
+        var attempted = scheduler.RunPass();
+
+        Assert.Equal(1, attempted);
+        Assert.Single(scheduler.Failures);
+        Assert.Equal("migration", scheduler.Failures[0].MessageId);
+    }
+
+    [Fact]
     public void Scheduler_RejectsInvalidArguments()
     {
         var builder = CreateBuilder();

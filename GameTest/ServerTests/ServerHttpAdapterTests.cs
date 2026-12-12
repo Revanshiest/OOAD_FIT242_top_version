@@ -4,7 +4,7 @@ namespace SpaceBattle.Lib.Test;
 
 public class ServerHttpAdapterTests
 {
-    private static ServerHttpAdapter CreateAdapter(out BoundedMessageQueue queue, int capacity = 10)
+    private static ServerHttpAdapter CreateAdapter(out BoundedMessageQueue queue, int capacity = 10, RateLimiter? rateLimiter = null, int rateLimit = 0)
     {
         var builder = new GameSnapshotBuilder(
             new HashSet<string> { "Pos" },
@@ -15,7 +15,7 @@ public class ServerHttpAdapterTests
             new MetadataScanner(),
             new NamingConventions());
         queue = new BoundedMessageQueue(capacity, Math.Max(0, capacity - 1));
-        var service = new EndpointService(sessions, schemas, new CommandPayloadConverter(), queue);
+        var service = new EndpointService(sessions, schemas, new CommandPayloadConverter(), queue, rateLimiter, rateLimit, TimeSpan.FromMinutes(1));
         return new ServerHttpAdapter(service);
     }
 
@@ -159,6 +159,26 @@ public class ServerHttpAdapterTests
 
         Assert.Equal(202, adapter.Handle(Post("m1")).StatusCode);
         Assert.Equal(503, adapter.Handle(Post("m2")).StatusCode);
+    }
+
+    [Fact]
+    public void Handle_ReturnsTooManyRequestsWhenRateLimited()
+    {
+        var adapter = CreateAdapter(out _, rateLimiter: new RateLimiter(() => DateTimeOffset.UtcNow), rateLimit: 1);
+        var created = adapter.Handle(Request("POST", "/games"));
+        var gameId = ExtractGameId(created.Body);
+        var joined = adapter.Handle(Request("POST", $"/games/{gameId}/join"));
+        var (sessionId, token) = ExtractSession(joined.Body);
+
+        HttpRequestData Post(string messageId) => Request(
+            "POST",
+            "/messages",
+            $$"""{ "messageId": "{{messageId}}", "gameId": "{{gameId}}", "commandType": "SpaceBattle_Lib_MoveCommand", "args": { "targetId": "ship-1" } }""",
+            ("X-Session-Id", sessionId),
+            ("Authorization", $"Bearer {token}"));
+
+        Assert.Equal(202, adapter.Handle(Post("m1")).StatusCode);
+        Assert.Equal(429, adapter.Handle(Post("m2")).StatusCode);
     }
 
     private static long ExtractVersion(string json)
