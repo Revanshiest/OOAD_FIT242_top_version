@@ -10,6 +10,19 @@ public sealed record MessageEnvelope(
 
 public sealed record PostMessageResult(string MessageId, bool Duplicated);
 
+public enum StatePollKind
+{
+    NotModified,
+    Diff,
+    Snapshot
+}
+
+public sealed record StatePollResult(
+    StatePollKind Kind,
+    long CurrentVersion,
+    IReadOnlyList<GameDiff> Diffs,
+    GameSnapshot? Snapshot);
+
 /// <summary>
 /// Transport-neutral write path: validates session and schema, deduplicates
 /// client intents and offers descriptors to the bounded worker queue.
@@ -96,5 +109,41 @@ public sealed class EndpointService
     {
         var session = _sessions.Validate(gameId, sessionId, accessToken);
         return _sessions.GetSnapshot(session);
+    }
+
+    public StatePollResult GetState(string gameId, string sessionId, string accessToken, long after)
+    {
+        if (after < 0)
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.BadRequest,
+                "Query parameter 'after' must be a non-negative version.");
+        }
+
+        var session = _sessions.Validate(gameId, sessionId, accessToken);
+        var snapshot = _sessions.GetSnapshot(session);
+        var currentVersion = snapshot.Version;
+
+        if (after > currentVersion)
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.BadRequest,
+                "Query parameter 'after' is ahead of the current game version.");
+        }
+
+        if (after == currentVersion)
+        {
+            _sessions.AcknowledgeVersion(session, currentVersion);
+            return new StatePollResult(StatePollKind.NotModified, currentVersion, [], null);
+        }
+
+        if (session.Game.DiffLog.TryGetSince(after, currentVersion, out var diffs))
+        {
+            _sessions.AcknowledgeVersion(session, currentVersion);
+            return new StatePollResult(StatePollKind.Diff, currentVersion, diffs!, null);
+        }
+
+        _sessions.AcknowledgeVersion(session, currentVersion);
+        return new StatePollResult(StatePollKind.Snapshot, currentVersion, [], snapshot);
     }
 }

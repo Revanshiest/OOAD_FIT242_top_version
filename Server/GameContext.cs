@@ -12,13 +12,18 @@ public sealed class GameContext
     private readonly HashSet<string> _issuedObjectIds = new(StringComparer.Ordinal);
     private readonly Queue<CommandDescriptor> _queue = new();
 
-    public GameContext(string gameId)
+    public GameContext(string gameId, object? scope = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
         GameId = gameId;
+        Scope = scope;
     }
 
     public string GameId { get; }
+
+    public object? Scope { get; set; }
+
+    public GameDiffLog DiffLog { get; } = new();
 
     public IReadOnlyDictionary<string, IUObject> Items => _items;
 

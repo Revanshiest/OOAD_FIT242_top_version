@@ -9,13 +9,20 @@ public sealed record JoinedSession(string SessionId, string AccessToken, GameSna
 
 public sealed class SessionInfo
 {
-    internal SessionInfo(string gameId, string sessionId, string accessToken, GameContext game, DateTimeOffset lastSeen)
+    internal SessionInfo(
+        string gameId,
+        string sessionId,
+        string accessToken,
+        GameContext game,
+        DateTimeOffset lastSeen,
+        long cursorVersion)
     {
         GameId = gameId;
         SessionId = sessionId;
         AccessToken = accessToken;
         Game = game;
         LastSeen = lastSeen;
+        CursorVersion = cursorVersion;
     }
 
     public string GameId { get; }
@@ -23,6 +30,8 @@ public sealed class SessionInfo
     public string SessionId { get; }
 
     public GameContext Game { get; }
+
+    public long CursorVersion { get; internal set; }
 
     internal string AccessToken { get; }
 
@@ -41,11 +50,15 @@ public sealed class SessionService
     private readonly GameSnapshotBuilder _snapshotBuilder;
     private readonly TimeSpan _idleTimeout;
     private readonly Func<DateTimeOffset> _clock;
+    private readonly int _diffRetention;
+    private readonly Func<object?>? _scopeFactory;
 
     public SessionService(
         GameSnapshotBuilder snapshotBuilder,
         TimeSpan idleTimeout,
-        Func<DateTimeOffset> clock)
+        Func<DateTimeOffset> clock,
+        int diffRetention = 1000,
+        Func<object?>? scopeFactory = null)
     {
         ArgumentNullException.ThrowIfNull(snapshotBuilder);
         ArgumentNullException.ThrowIfNull(clock);
@@ -54,9 +67,16 @@ public sealed class SessionService
             throw new ArgumentOutOfRangeException(nameof(idleTimeout));
         }
 
+        if (diffRetention <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(diffRetention));
+        }
+
         _snapshotBuilder = snapshotBuilder;
         _idleTimeout = idleTimeout;
         _clock = clock;
+        _diffRetention = diffRetention;
+        _scopeFactory = scopeFactory;
     }
 
     public CreatedGame CreateGame()
@@ -64,7 +84,7 @@ public sealed class SessionService
         var gameId = Guid.NewGuid().ToString("D");
         lock (_gate)
         {
-            _games.Add(gameId, new GameContext(gameId));
+            _games.Add(gameId, new GameContext(gameId, _scopeFactory?.Invoke()));
         }
 
         return new CreatedGame(gameId, 0);
@@ -83,17 +103,19 @@ public sealed class SessionService
             }
         }
 
+        var snapshot = CaptureGame(game);
         var sessionId = Guid.NewGuid().ToString("D");
         var accessToken = CreateAccessToken();
         var now = _clock();
 
         lock (_gate)
         {
-            _sessions.Add((gameId, sessionId), new SessionInfo(gameId, sessionId, accessToken, game, now));
+            _sessions.Add(
+                (gameId, sessionId),
+                new SessionInfo(gameId, sessionId, accessToken, game, now, snapshot.Version));
         }
 
-        _snapshotBuilder.Capture(game);
-        return new JoinedSession(sessionId, accessToken, game.CurrentSnapshot!);
+        return new JoinedSession(sessionId, accessToken, snapshot);
     }
 
     public SessionInfo Validate(string gameId, string sessionId, string accessToken)
@@ -129,8 +151,64 @@ public sealed class SessionService
     public GameSnapshot GetSnapshot(SessionInfo session)
     {
         ArgumentNullException.ThrowIfNull(session);
-        _snapshotBuilder.Capture(session.Game);
-        return session.Game.CurrentSnapshot!;
+        return CaptureGame(session.Game);
+    }
+
+    public GameSnapshot CaptureGame(GameContext game)
+    {
+        ArgumentNullException.ThrowIfNull(game);
+        var diff = _snapshotBuilder.Capture(game);
+        if (diff is not null)
+        {
+            game.DiffLog.Append(diff, _diffRetention);
+        }
+
+        return game.CurrentSnapshot!;
+    }
+
+    public GameContext? FindGame(string gameId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
+        lock (_gate)
+        {
+            return _games.TryGetValue(gameId, out var game) ? game : null;
+        }
+    }
+
+    public IReadOnlyList<GameContext> GetGames()
+    {
+        lock (_gate)
+        {
+            return _games.Values.ToList();
+        }
+    }
+
+    public void AcknowledgeVersion(SessionInfo session, long version)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        if (version > session.CursorVersion)
+        {
+            session.CursorVersion = version;
+        }
+
+        TrimDiffLog(session.Game);
+    }
+
+    private void TrimDiffLog(GameContext game)
+    {
+        lock (_gate)
+        {
+            var cursors = _sessions.Values
+                .Where(session => string.Equals(session.GameId, game.GameId, StringComparison.Ordinal))
+                .Select(session => session.CursorVersion)
+                .ToList();
+            if (cursors.Count == 0)
+            {
+                return;
+            }
+
+            game.DiffLog.TrimToWatermark(cursors.Min());
+        }
     }
 
     private static string CreateAccessToken()

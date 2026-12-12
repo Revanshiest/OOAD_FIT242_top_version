@@ -19,7 +19,8 @@ public sealed class ServerHttpAdapter
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() }
     };
 
     private readonly EndpointService _service;
@@ -59,14 +60,20 @@ public sealed class ServerHttpAdapter
             if (IsMethod(request.Method, "GET") && segments.Length == 3 &&
                 segments[0] == "games" && segments[2] == "state")
             {
-                if (query.TryGetValue("after", out var after) && !long.TryParse(after, out _))
+                long after = 0;
+                if (query.TryGetValue("after", out var afterText))
                 {
-                    throw BadRequest("Query parameter 'after' must be an integer version.");
+                    if (!long.TryParse(afterText, out after))
+                    {
+                        throw BadRequest("Query parameter 'after' must be an integer version.");
+                    }
                 }
 
                 var (sessionId, token) = RequireSession(request);
-                var snapshot = _service.GetSnapshot(segments[1], sessionId, token);
-                return Respond(HttpStatusCode.OK, snapshot);
+                var result = _service.GetState(segments[1], sessionId, token, after);
+                return result.Kind == StatePollKind.NotModified
+                    ? new HttpResponseData(304, "")
+                    : Respond(HttpStatusCode.OK, result);
             }
 
             return Respond(HttpStatusCode.NotFound, new { error = "Route not found." });
