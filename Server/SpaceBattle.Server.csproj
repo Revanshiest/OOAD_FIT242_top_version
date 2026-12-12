@@ -7,6 +7,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Reference Include="core">
+      <HintPath>..\common\core.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Game\SpaceBattle.Lib.csproj" />
   </ItemGroup>
 

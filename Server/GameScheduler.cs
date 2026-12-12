@@ -1,0 +1,78 @@
+namespace SpaceBattle.Server;
+
+public sealed record ExecutionFailure(string GameId, string MessageId, string Error);
+
+/// <summary>
+/// Round-robin scheduler over ready games. One pass gives each ready game up
+/// to the configured quantum, activating its scope first, then captures at
+/// most one new snapshot version for that game.
+/// </summary>
+public sealed class GameScheduler
+{
+    private readonly SessionService _sessions;
+    private readonly GameCommandExecutor _executor;
+    private readonly int _commandsPerGamePerPass;
+    private readonly Action<object?> _activateScope;
+    private readonly List<ExecutionFailure> _failures = [];
+
+    public GameScheduler(
+        SessionService sessions,
+        GameCommandExecutor executor,
+        int commandsPerGamePerPass,
+        Action<object?> activateScope)
+    {
+        ArgumentNullException.ThrowIfNull(sessions);
+        ArgumentNullException.ThrowIfNull(executor);
+        ArgumentNullException.ThrowIfNull(activateScope);
+        if (commandsPerGamePerPass <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(commandsPerGamePerPass));
+        }
+
+        _sessions = sessions;
+        _executor = executor;
+        _commandsPerGamePerPass = commandsPerGamePerPass;
+        _activateScope = activateScope;
+    }
+
+    public IReadOnlyList<ExecutionFailure> Failures => _failures;
+
+    public int RunPass()
+    {
+        var attempted = 0;
+        foreach (var game in _sessions.GetGames())
+        {
+            if (game.PendingCount == 0)
+            {
+                continue;
+            }
+
+            if (game.Scope is not null)
+            {
+                _activateScope(game.Scope);
+            }
+
+            for (var i = 0; i < _commandsPerGamePerPass; i++)
+            {
+                if (!game.TryDequeue(out var descriptor))
+                {
+                    break;
+                }
+
+                attempted++;
+                try
+                {
+                    _executor.Execute(game, descriptor!);
+                }
+                catch (Exception ex)
+                {
+                    _failures.Add(new ExecutionFailure(game.GameId, descriptor!.MessageId, ex.Message));
+                }
+            }
+
+            _sessions.CaptureGame(game);
+        }
+
+        return attempted;
+    }
+}
