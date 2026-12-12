@@ -63,6 +63,38 @@ public class SessionServiceTests
     }
 
     [Fact]
+    public void SessionService_RejectsNonPositiveDiffRetentionAndUsesScopeFactory()
+    {
+        var builder = new GameSnapshotBuilder(new HashSet<string>(), new DefaultSnapshotValueConverter());
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new SessionService(builder, TimeSpan.FromMinutes(1), () => DateTimeOffset.UtcNow, diffRetention: 0));
+
+        var scoped = new SessionService(
+            builder,
+            TimeSpan.FromMinutes(1),
+            () => DateTimeOffset.UtcNow,
+            scopeFactory: () => "scope-1");
+        var created = scoped.CreateGame();
+
+        Assert.Equal("scope-1", scoped.FindGame(created.GameId)!.Scope);
+        Assert.Null(scoped.FindGame("missing-game"));
+    }
+
+    [Fact]
+    public void AcknowledgeVersion_WithUnregisteredSessionDoesNotThrow()
+    {
+        var first = CreateService();
+        var created = first.CreateGame();
+        var joined = first.JoinGame(created.GameId);
+        var session = first.Validate(created.GameId, joined.SessionId, joined.AccessToken);
+        var second = CreateService();
+
+        second.AcknowledgeVersion(session, 999);
+
+        Assert.Equal(999, session.CursorVersion);
+    }
+
+    [Fact]
     public void Validate_ExpiresIdleSession()
     {
         var now = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
