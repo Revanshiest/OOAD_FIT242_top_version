@@ -53,10 +53,7 @@ public sealed class ServerRuntime
 
         while (true)
         {
-            _router.RoutePending();
-            _scheduler.RunPass();
-
-            if (_input.Count == 0 && _sessions.GetGames().All(game => game.PendingCount == 0))
+            if (IsDrained())
             {
                 return new DrainResult(IsDrained: true, TimedOut: false);
             }
@@ -67,7 +64,14 @@ public sealed class ServerRuntime
                 return new DrainResult(IsDrained: false, TimedOut: true);
             }
 
+            _router.RoutePending();
+            _scheduler.RunPass();
             Thread.Sleep(10);
         }
+    }
+
+    private bool IsDrained()
+    {
+        return _input.Count == 0 && _sessions.GetGames().All(game => game.PendingCount == 0);
     }
 }

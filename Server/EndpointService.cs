@@ -88,30 +88,11 @@ public sealed class EndpointService
     public PostMessageResult PostMessage(string sessionId, string accessToken, MessageEnvelope envelope)
     {
         ArgumentNullException.ThrowIfNull(envelope);
-        if (string.IsNullOrWhiteSpace(envelope.MessageId) ||
-            string.IsNullOrWhiteSpace(envelope.GameId) ||
-            string.IsNullOrWhiteSpace(envelope.CommandType))
-        {
-            throw new ServerEndpointException(
-                ServerEndpointErrorKind.BadRequest,
-                "MessageId, GameId and CommandType are required.");
-        }
-
-        if (!_isAccepting)
-        {
-            throw new ServerEndpointException(
-                ServerEndpointErrorKind.Overloaded,
-                "Server is stopping and does not accept new messages.");
-        }
+        EnsureEnvelopeFields(envelope);
+        EnsureAccepting();
 
         var session = _sessions.Validate(envelope.GameId, sessionId, accessToken);
-
-        if (!_schemas.TryGet(envelope.CommandType, out var schema))
-        {
-            throw new ServerEndpointException(
-                ServerEndpointErrorKind.BadRequest,
-                $"Unknown command type '{envelope.CommandType}'.");
-        }
+        var schema = RequireSchema(envelope);
 
         lock (_gate)
         {
@@ -121,15 +102,9 @@ public sealed class EndpointService
                 return new PostMessageResult(envelope.MessageId, Duplicated: true);
             }
 
-            if (_rateLimiter is not null &&
-                !_rateLimiter.TryAcquire($"{envelope.GameId}:{session.SessionId}", _rateLimit, _rateWindow))
-            {
-                throw new ServerEndpointException(
-                    ServerEndpointErrorKind.RateLimited,
-                    "Too many messages from this session.");
-            }
+            EnsureRateLimit(envelope, session);
 
-            var args = _converter.Convert(schema!, envelope.Args);
+            var args = _converter.Convert(schema, envelope.Args);
             var descriptor = new CommandDescriptor(
                 envelope.GameId,
                 session.SessionId,
@@ -137,15 +112,62 @@ public sealed class EndpointService
                 envelope.CommandType,
                 args);
 
-            if (!_queue.TryEnqueue(descriptor))
-            {
-                throw new ServerEndpointException(
-                    ServerEndpointErrorKind.Overloaded,
-                    "Message queue is full.");
-            }
+            EnqueueOrThrow(descriptor);
 
             _seenMessages.Add(key);
             return new PostMessageResult(envelope.MessageId, Duplicated: false);
+        }
+    }
+
+    private static void EnsureEnvelopeFields(MessageEnvelope envelope)
+    {
+        if (string.IsNullOrWhiteSpace(envelope.MessageId) ||
+            string.IsNullOrWhiteSpace(envelope.GameId) ||
+            string.IsNullOrWhiteSpace(envelope.CommandType))
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.BadRequest,
+                "MessageId, GameId and CommandType are required.");
+        }
+    }
+
+    private void EnsureAccepting()
+    {
+        if (!_isAccepting)
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.Overloaded,
+                "Server is stopping and does not accept new messages.");
+        }
+    }
+
+    private CommandSchema RequireSchema(MessageEnvelope envelope)
+    {
+        return _schemas.TryGet(envelope.CommandType, out var schema)
+            ? schema!
+            : throw new ServerEndpointException(
+                ServerEndpointErrorKind.BadRequest,
+                $"Unknown command type '{envelope.CommandType}'.");
+    }
+
+    private void EnsureRateLimit(MessageEnvelope envelope, SessionInfo session)
+    {
+        if (_rateLimiter is not null &&
+            !_rateLimiter.TryAcquire($"{envelope.GameId}:{session.SessionId}", _rateLimit, _rateWindow))
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.RateLimited,
+                "Too many messages from this session.");
+        }
+    }
+
+    private void EnqueueOrThrow(CommandDescriptor descriptor)
+    {
+        if (!_queue.TryEnqueue(descriptor))
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.Overloaded,
+                "Message queue is full.");
         }
     }
 

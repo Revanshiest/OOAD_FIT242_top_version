@@ -103,14 +103,7 @@ public sealed class SessionService
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
 
-        GameContext game;
-        lock (_gate)
-        {
-            if (!_games.TryGetValue(gameId, out game!))
-            {
-                throw new ServerEndpointException(ServerEndpointErrorKind.NotFound, $"Game '{gameId}' was not found.");
-            }
-        }
+        var game = RequireGame(gameId);
 
         var snapshot = CaptureGame(game);
         var sessionId = Guid.NewGuid().ToString("D");
@@ -135,24 +128,9 @@ public sealed class SessionService
 
         lock (_gate)
         {
-            if (!_sessions.TryGetValue((gameId, sessionId), out var session))
-            {
-                throw new ServerEndpointException(ServerEndpointErrorKind.Unauthorized, "Unknown session.");
-            }
-
-            if (!FixedTimeEquals(session.AccessToken, accessToken))
-            {
-                throw new ServerEndpointException(ServerEndpointErrorKind.Unauthorized, "Invalid access token.");
-            }
-
-            var now = _clock();
-            if (now - session.LastSeen > _idleTimeout)
-            {
-                _sessions.Remove((gameId, sessionId));
-                throw new ServerEndpointException(ServerEndpointErrorKind.Unauthorized, "Session expired.");
-            }
-
-            session.LastSeen = now;
+            var session = RequireSessionLocked(gameId, sessionId);
+            EnsureTokenMatches(session, accessToken);
+            EnsureSessionNotExpired(session);
             return session;
         }
     }
@@ -213,12 +191,56 @@ public sealed class SessionService
     public void AcknowledgeVersion(SessionInfo session, long version)
     {
         ArgumentNullException.ThrowIfNull(session);
+        AdvanceCursor(session, version);
+        TrimDiffLog(session.Game);
+    }
+
+    private GameContext RequireGame(string gameId)
+    {
+        lock (_gate)
+        {
+            if (!_games.TryGetValue(gameId, out var game))
+            {
+                throw new ServerEndpointException(ServerEndpointErrorKind.NotFound, $"Game '{gameId}' was not found.");
+            }
+
+            return game;
+        }
+    }
+
+    private SessionInfo RequireSessionLocked(string gameId, string sessionId)
+    {
+        return _sessions.TryGetValue((gameId, sessionId), out var session)
+            ? session
+            : throw new ServerEndpointException(ServerEndpointErrorKind.Unauthorized, "Unknown session.");
+    }
+
+    private static void EnsureTokenMatches(SessionInfo session, string accessToken)
+    {
+        if (!FixedTimeEquals(session.AccessToken, accessToken))
+        {
+            throw new ServerEndpointException(ServerEndpointErrorKind.Unauthorized, "Invalid access token.");
+        }
+    }
+
+    private void EnsureSessionNotExpired(SessionInfo session)
+    {
+        var now = _clock();
+        if (now - session.LastSeen > _idleTimeout)
+        {
+            _sessions.Remove((session.GameId, session.SessionId));
+            throw new ServerEndpointException(ServerEndpointErrorKind.Unauthorized, "Session expired.");
+        }
+
+        session.LastSeen = now;
+    }
+
+    private static void AdvanceCursor(SessionInfo session, long version)
+    {
         if (version > session.CursorVersion)
         {
             session.CursorVersion = version;
         }
-
-        TrimDiffLog(session.Game);
     }
 
     private void TrimDiffLog(GameContext game)

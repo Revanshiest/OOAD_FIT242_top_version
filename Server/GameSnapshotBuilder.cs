@@ -106,6 +106,20 @@ public sealed class GameSnapshotBuilder
         return objects;
     }
 
+    private static readonly IReadOnlyList<(
+        Func<object, object, bool> CanCompare,
+        Func<object, object, bool> Compare)> EqualityStrategies =
+    [
+        (static (left, right) => left is IDictionary<string, object?> && right is IDictionary<string, object?>,
+            static (left, right) => DictionariesEqual(
+                (IDictionary<string, object?>)left,
+                (IDictionary<string, object?>)right)),
+        (static (left, right) => left is IEnumerable && right is IEnumerable && left is not string && right is not string,
+            static (left, right) => SequencesEqual((IEnumerable)left, (IEnumerable)right)),
+        (static (_, _) => true,
+            static (left, right) => Equals(left, right))
+    ];
+
     private static bool ValuesEqual(object? left, object? right)
     {
         if (ReferenceEquals(left, right))
@@ -118,47 +132,48 @@ public sealed class GameSnapshotBuilder
             return false;
         }
 
-        if (left is IDictionary<string, object?> leftDictionary &&
-            right is IDictionary<string, object?> rightDictionary)
+        var strategy = EqualityStrategies.First(strategy => strategy.CanCompare(left, right));
+        return strategy.Compare(left, right);
+    }
+
+    private static bool DictionariesEqual(
+        IDictionary<string, object?> left,
+        IDictionary<string, object?> right)
+    {
+        if (left.Count != right.Count)
         {
-            if (leftDictionary.Count != rightDictionary.Count)
+            return false;
+        }
+
+        return left.All(pair =>
+            right.TryGetValue(pair.Key, out var rightValue) &&
+            ValuesEqual(pair.Value, rightValue));
+    }
+
+    private static bool SequencesEqual(IEnumerable left, IEnumerable right)
+    {
+        var leftEnumerator = left.GetEnumerator();
+        var rightEnumerator = right.GetEnumerator();
+
+        while (true)
+        {
+            var hasLeft = leftEnumerator.MoveNext();
+            var hasRight = rightEnumerator.MoveNext();
+
+            if (hasLeft != hasRight)
             {
                 return false;
             }
 
-            return leftDictionary.All(pair =>
-                rightDictionary.TryGetValue(pair.Key, out var rightValue) &&
-                ValuesEqual(pair.Value, rightValue));
-        }
-
-        if (left is IEnumerable leftSequence and not string &&
-            right is IEnumerable rightSequence and not string)
-        {
-            var leftEnumerator = leftSequence.GetEnumerator();
-            var rightEnumerator = rightSequence.GetEnumerator();
-
-            while (true)
+            if (!hasLeft)
             {
-                var hasLeft = leftEnumerator.MoveNext();
-                var hasRight = rightEnumerator.MoveNext();
+                return true;
+            }
 
-                if (hasLeft != hasRight)
-                {
-                    return false;
-                }
-
-                if (!hasLeft)
-                {
-                    return true;
-                }
-
-                if (!ValuesEqual(leftEnumerator.Current, rightEnumerator.Current))
-                {
-                    return false;
-                }
+            if (!ValuesEqual(leftEnumerator.Current, rightEnumerator.Current))
+            {
+                return false;
             }
         }
-
-        return Equals(left, right);
     }
 }

@@ -23,12 +23,28 @@ public sealed class ServerHttpAdapter
         Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() }
     };
 
-    private readonly EndpointService _service;
+    private readonly IReadOnlyList<IRouteHandler> _handlers;
+    private readonly IReadOnlyList<(Type ExceptionType, Func<Exception, HttpResponseData> Handle)> _exceptionHandlers;
 
     public ServerHttpAdapter(EndpointService service)
     {
         ArgumentNullException.ThrowIfNull(service);
-        _service = service;
+        _handlers =
+        [
+            new CreateGameHandler(service),
+            new JoinGameHandler(service),
+            new PostMessageHandler(service),
+            new GetStateHandler(service)
+        ];
+        _exceptionHandlers =
+        [
+            (typeof(JsonException), ex => Respond(
+                HttpStatusCode.BadRequest,
+                new { error = $"Invalid JSON: {ex.Message}" })),
+            (typeof(ServerEndpointException), ex => Respond(
+                ToStatusCode(((ServerEndpointException)ex).Kind),
+                new { error = ex.Message }))
+        ];
     }
 
     public HttpResponseData Handle(HttpRequestData request)
@@ -39,79 +55,122 @@ public sealed class ServerHttpAdapter
         {
             var segments = SplitPath(request.Path, out var query);
 
-            if (IsMethod(request.Method, "POST") && segments.SequenceEqual(["games"]))
+            foreach (var handler in _handlers)
             {
-                var created = _service.CreateGame();
-                return Respond(HttpStatusCode.Created, created);
-            }
-
-            if (IsMethod(request.Method, "POST") && segments.Length == 3 &&
-                segments[0] == "games" && segments[2] == "join")
-            {
-                var joined = _service.JoinGame(segments[1]);
-                return Respond(HttpStatusCode.OK, joined);
-            }
-
-            if (IsMethod(request.Method, "POST") && segments.SequenceEqual(["messages"]))
-            {
-                return HandlePostMessage(request);
-            }
-
-            if (IsMethod(request.Method, "GET") && segments.Length == 3 &&
-                segments[0] == "games" && segments[2] == "state")
-            {
-                long after = 0;
-                if (query.TryGetValue("after", out var afterText))
+                if (handler.CanHandle(request.Method, segments))
                 {
-                    if (!long.TryParse(afterText, out after))
-                    {
-                        throw BadRequest("Query parameter 'after' must be an integer version.");
-                    }
+                    return handler.Handle(request, segments, query);
                 }
-
-                var (sessionId, token) = RequireSession(request);
-                var result = _service.GetState(segments[1], sessionId, token, after);
-                return result.Kind == StatePollKind.NotModified
-                    ? new HttpResponseData(304, "")
-                    : Respond(HttpStatusCode.OK, result);
             }
 
             return Respond(HttpStatusCode.NotFound, new { error = "Route not found." });
         }
-        catch (ServerEndpointException ex)
+        catch (Exception ex)
         {
-            return Respond(ToStatusCode(ex.Kind), new { error = ex.Message });
-        }
-        catch (JsonException ex)
-        {
-            return Respond(HttpStatusCode.BadRequest, new { error = $"Invalid JSON: {ex.Message}" });
+            foreach (var (exceptionType, handler) in _exceptionHandlers)
+            {
+                if (exceptionType.IsInstanceOfType(ex))
+                {
+                    return handler(ex);
+                }
+            }
+
+            throw;
         }
     }
 
-    private HttpResponseData HandlePostMessage(HttpRequestData request)
+    private interface IRouteHandler
     {
-        var (sessionId, token) = RequireSession(request);
+        bool CanHandle(string method, string[] segments);
 
-        using var document = JsonDocument.Parse(request.Body);
-        var root = document.RootElement;
-        if (root.ValueKind != JsonValueKind.Object)
+        HttpResponseData Handle(
+            HttpRequestData request,
+            string[] segments,
+            IReadOnlyDictionary<string, string> query);
+    }
+
+    private sealed class CreateGameHandler(EndpointService service) : IRouteHandler
+    {
+        public bool CanHandle(string method, string[] segments)
         {
-            throw BadRequest("Message body must be a JSON object.");
+            return IsMethod(method, "POST") && segments.SequenceEqual(["games"]);
         }
 
-        if (!root.TryGetProperty("args", out var args))
+        public HttpResponseData Handle(HttpRequestData request, string[] segments, IReadOnlyDictionary<string, string> query)
         {
-            throw BadRequest("Field 'args' is required.");
+            return Respond(HttpStatusCode.Created, service.CreateGame());
+        }
+    }
+
+    private sealed class JoinGameHandler(EndpointService service) : IRouteHandler
+    {
+        public bool CanHandle(string method, string[] segments)
+        {
+            return IsMethod(method, "POST") && segments.Length == 3 &&
+                   segments[0] == "games" && segments[2] == "join";
         }
 
-        var envelope = new MessageEnvelope(
-            RequireString(root, "messageId"),
-            RequireString(root, "gameId"),
-            RequireString(root, "commandType"),
-            args.Clone());
+        public HttpResponseData Handle(HttpRequestData request, string[] segments, IReadOnlyDictionary<string, string> query)
+        {
+            return Respond(HttpStatusCode.OK, service.JoinGame(segments[1]));
+        }
+    }
 
-        var result = _service.PostMessage(sessionId, token, envelope);
-        return Respond(HttpStatusCode.Accepted, result);
+    private sealed class PostMessageHandler(EndpointService service) : IRouteHandler
+    {
+        public bool CanHandle(string method, string[] segments)
+        {
+            return IsMethod(method, "POST") && segments.SequenceEqual(["messages"]);
+        }
+
+        public HttpResponseData Handle(HttpRequestData request, string[] segments, IReadOnlyDictionary<string, string> query)
+        {
+            var (sessionId, token) = RequireSession(request);
+
+            using var document = JsonDocument.Parse(request.Body);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                throw BadRequest("Message body must be a JSON object.");
+            }
+
+            if (!root.TryGetProperty("args", out var args))
+            {
+                throw BadRequest("Field 'args' is required.");
+            }
+
+            var envelope = new MessageEnvelope(
+                RequireString(root, "messageId"),
+                RequireString(root, "gameId"),
+                RequireString(root, "commandType"),
+                args.Clone());
+
+            return Respond(HttpStatusCode.Accepted, service.PostMessage(sessionId, token, envelope));
+        }
+    }
+
+    private sealed class GetStateHandler(EndpointService service) : IRouteHandler
+    {
+        public bool CanHandle(string method, string[] segments)
+        {
+            return IsMethod(method, "GET") && segments.Length == 3 &&
+                   segments[0] == "games" && segments[2] == "state";
+        }
+
+        public HttpResponseData Handle(HttpRequestData request, string[] segments, IReadOnlyDictionary<string, string> query)
+        {
+            long after = 0;
+            if (query.TryGetValue("after", out var afterText) && !long.TryParse(afterText, out after))
+            {
+                throw BadRequest("Query parameter 'after' must be an integer version.");
+            }
+
+            var (sessionId, token) = RequireSession(request);
+            var result = service.GetState(segments[1], sessionId, token, after);
+            return result.Kind == StatePollKind.NotModified
+                ? new HttpResponseData(304, "")
+                : Respond(HttpStatusCode.OK, result);
+        }
     }
 
     private static (string SessionId, string AccessToken) RequireSession(HttpRequestData request)

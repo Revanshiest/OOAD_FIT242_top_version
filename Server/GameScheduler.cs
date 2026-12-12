@@ -67,19 +67,7 @@ public sealed class GameScheduler
                 attempted++;
                 try
                 {
-                    if (descriptor!.CommandType == MigrationCommandType)
-                    {
-                        if (_placement is null)
-                        {
-                            throw new InvalidOperationException("Migration marker without a placement service.");
-                        }
-
-                        _placement.CompleteMigration(game.GameId);
-                    }
-                    else
-                    {
-                        _executor.Execute(game, descriptor);
-                    }
+                    ProcessDescriptor(game, descriptor!);
                 }
                 catch (Exception ex)
                 {
@@ -91,5 +79,26 @@ public sealed class GameScheduler
         }
 
         return attempted;
+    }
+
+    private void ProcessDescriptor(GameContext game, CommandDescriptor descriptor)
+    {
+        if (descriptor.CommandType == MigrationCommandType)
+        {
+            CompleteMigration(game);
+            return;
+        }
+
+        _executor.Execute(game, descriptor);
+    }
+
+    private void CompleteMigration(GameContext game)
+    {
+        if (_placement is null)
+        {
+            throw new InvalidOperationException("Migration marker without a placement service.");
+        }
+
+        _placement.CompleteMigration(game.GameId);
     }
 }
