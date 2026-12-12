@@ -1,0 +1,164 @@
+using System.Collections;
+
+namespace SpaceBattle.Server;
+
+/// <summary>
+/// Builds visible snapshots from allowlisted properties and produces at most
+/// one diff per capture when the visible state actually changed.
+/// </summary>
+public sealed class GameSnapshotBuilder
+{
+    private readonly HashSet<string> _allowedProperties;
+    private readonly ISnapshotValueConverter _converter;
+
+    public GameSnapshotBuilder(
+        IReadOnlySet<string> allowedProperties,
+        ISnapshotValueConverter converter)
+    {
+        ArgumentNullException.ThrowIfNull(allowedProperties);
+        ArgumentNullException.ThrowIfNull(converter);
+        _allowedProperties = new HashSet<string>(allowedProperties, StringComparer.Ordinal);
+        _converter = converter;
+    }
+
+    public GameDiff? Capture(GameContext game)
+    {
+        ArgumentNullException.ThrowIfNull(game);
+
+        var current = BuildObjects(game);
+        var previous = game.CurrentSnapshot;
+        var fromVersion = previous?.Version ?? 0;
+
+        List<string> removed = previous is null
+            ? []
+            : previous.Objects.Keys.Where(id => !current.ContainsKey(id)).ToList();
+        removed.Sort(StringComparer.Ordinal);
+
+        var upsert = new Dictionary<string, IReadOnlyDictionary<string, object?>>(StringComparer.Ordinal);
+        foreach (var (objectId, properties) in current)
+        {
+            if (previous is null || !previous.Objects.TryGetValue(objectId, out var previousProperties))
+            {
+                upsert[objectId] = properties;
+                continue;
+            }
+
+            var changed = new Dictionary<string, object?>(StringComparer.Ordinal);
+            foreach (var propertyName in _allowedProperties)
+            {
+                var hasCurrent = properties.TryGetValue(propertyName, out var currentValue);
+                var hasPrevious = previousProperties.TryGetValue(propertyName, out var previousValue);
+
+                if (!hasCurrent && !hasPrevious)
+                {
+                    continue;
+                }
+
+                if (hasCurrent && hasPrevious && ValuesEqual(currentValue, previousValue))
+                {
+                    continue;
+                }
+
+                changed[propertyName] = hasCurrent ? currentValue : null;
+            }
+
+            if (changed.Count > 0)
+            {
+                upsert[objectId] = changed;
+            }
+        }
+
+        if (previous is not null && upsert.Count == 0 && removed.Count == 0)
+        {
+            return null;
+        }
+
+        var toVersion = fromVersion + 1;
+        game.CurrentSnapshot = new GameSnapshot(toVersion, current);
+        return new GameDiff(fromVersion, toVersion, upsert, removed);
+    }
+
+    private Dictionary<string, IReadOnlyDictionary<string, object?>> BuildObjects(GameContext game)
+    {
+        var objects = new Dictionary<string, IReadOnlyDictionary<string, object?>>(StringComparer.Ordinal);
+
+        foreach (var (objectId, obj) in game.Items)
+        {
+            var properties = new Dictionary<string, object?>(StringComparer.Ordinal);
+            foreach (var propertyName in _allowedProperties)
+            {
+                object? rawValue;
+                try
+                {
+                    rawValue = obj.getProperty(propertyName);
+                }
+                catch (KeyNotFoundException)
+                {
+                    continue;
+                }
+
+                properties[propertyName] = _converter.Convert(rawValue);
+            }
+
+            objects[objectId] = properties;
+        }
+
+        return objects;
+    }
+
+    private static bool ValuesEqual(object? left, object? right)
+    {
+        if (ReferenceEquals(left, right))
+        {
+            return true;
+        }
+
+        if (left is null || right is null)
+        {
+            return false;
+        }
+
+        if (left is IDictionary<string, object?> leftDictionary &&
+            right is IDictionary<string, object?> rightDictionary)
+        {
+            if (leftDictionary.Count != rightDictionary.Count)
+            {
+                return false;
+            }
+
+            return leftDictionary.All(pair =>
+                rightDictionary.TryGetValue(pair.Key, out var rightValue) &&
+                ValuesEqual(pair.Value, rightValue));
+        }
+
+        if (left is IEnumerable leftSequence and not string &&
+            right is IEnumerable rightSequence and not string)
+        {
+            var leftEnumerator = leftSequence.GetEnumerator();
+            var rightEnumerator = rightSequence.GetEnumerator();
+
+            while (true)
+            {
+                var hasLeft = leftEnumerator.MoveNext();
+                var hasRight = rightEnumerator.MoveNext();
+
+                if (hasLeft != hasRight)
+                {
+                    return false;
+                }
+
+                if (!hasLeft)
+                {
+                    return true;
+                }
+
+                if (!ValuesEqual(leftEnumerator.Current, rightEnumerator.Current))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return Equals(left, right);
+    }
+}
