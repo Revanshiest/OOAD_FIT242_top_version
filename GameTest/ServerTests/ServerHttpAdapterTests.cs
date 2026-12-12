@@ -99,6 +99,17 @@ public class ServerHttpAdapterTests
     }
 
     [Fact]
+    public void Handle_Returns404ForWrongMethodRoutes()
+    {
+        var adapter = CreateAdapter(out _);
+
+        Assert.Equal(404, adapter.Handle(Request("GET", "/games")).StatusCode);
+        Assert.Equal(404, adapter.Handle(Request("GET", "/messages")).StatusCode);
+        Assert.Equal(404, adapter.Handle(Request("POST", "/games/game-1/state")).StatusCode);
+        Assert.Equal(404, adapter.Handle(Request("POST", "/games/game-1/unknown")).StatusCode);
+    }
+
+    [Fact]
     public void Handle_ReturnsBadRequestForInvalidAfterRootArgsAndRequiredFields()
     {
         var adapter = CreateAdapter(out _);
@@ -159,6 +170,19 @@ public class ServerHttpAdapterTests
 
         Assert.Equal(202, adapter.Handle(Post("m1")).StatusCode);
         Assert.Equal(503, adapter.Handle(Post("m2")).StatusCode);
+    }
+
+    [Fact]
+    public void Handle_RethrowsUnhandledExceptions()
+    {
+        var adapter = CreateAdapter(out _);
+        var request = new HttpRequestData(
+            "GET",
+            null!,
+            new Dictionary<string, string>(),
+            "");
+
+        Assert.Throws<NullReferenceException>(() => adapter.Handle(request));
     }
 
     [Fact]
