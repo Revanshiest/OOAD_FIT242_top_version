@@ -104,50 +104,78 @@ public sealed class CommandSchemaRegistry
         return true;
     }
 
+    private static readonly IReadOnlyList<IWireTypeSupport> WireTypeSupports =
+    [
+        new ExactWireTypeSupport(),
+        new ArrayWireTypeSupport(),
+        new GenericListWireTypeSupport(),
+        new GenericDictionaryWireTypeSupport()
+    ];
+
     private static bool IsSupportedWireType(Type type)
     {
         var underlying = Nullable.GetUnderlyingType(type) ?? type;
+        return WireTypeSupports.Any(support => support.CanSupport(underlying, IsSupportedWireType));
+    }
 
-        if (underlying == typeof(string) ||
-            underlying == typeof(bool) ||
-            underlying == typeof(Vector) ||
-            underlying == typeof(MyAngle))
+    private interface IWireTypeSupport
+    {
+        bool CanSupport(Type type, Func<Type, bool> isSupported);
+    }
+
+    private sealed class ExactWireTypeSupport : IWireTypeSupport
+    {
+        public bool CanSupport(Type type, Func<Type, bool> isSupported)
         {
-            return true;
+            return type == typeof(string) ||
+                   type == typeof(bool) ||
+                   type == typeof(Vector) ||
+                   type == typeof(MyAngle) ||
+                   type.IsPrimitive ||
+                   type == typeof(decimal);
         }
+    }
 
-        if (underlying.IsPrimitive || underlying == typeof(decimal))
+    private sealed class ArrayWireTypeSupport : IWireTypeSupport
+    {
+        public bool CanSupport(Type type, Func<Type, bool> isSupported)
         {
-            return true;
+            return type.IsArray && isSupported(type.GetElementType()!);
         }
+    }
 
-        if (underlying.IsArray)
+    private sealed class GenericListWireTypeSupport : IWireTypeSupport
+    {
+        public bool CanSupport(Type type, Func<Type, bool> isSupported)
         {
-            return IsSupportedWireType(underlying.GetElementType()!);
-        }
-
-        if (underlying.IsGenericType)
-        {
-            var definition = underlying.GetGenericTypeDefinition();
-            var arguments = underlying.GetGenericArguments();
-
-            if ((definition == typeof(List<>) ||
-                 definition == typeof(IList<>) ||
-                 definition == typeof(IReadOnlyList<>) ||
-                 definition == typeof(IEnumerable<>)) &&
-                IsSupportedWireType(arguments[0]))
+            if (!type.IsGenericType)
             {
-                return true;
+                return false;
             }
 
-            if ((definition == typeof(Dictionary<,>) || definition == typeof(IDictionary<,>)) &&
-                arguments[0] == typeof(string) &&
-                arguments[1] == typeof(object))
-            {
-                return true;
-            }
+            var definition = type.GetGenericTypeDefinition();
+            return (definition == typeof(List<>) ||
+                    definition == typeof(IList<>) ||
+                    definition == typeof(IReadOnlyList<>) ||
+                    definition == typeof(IEnumerable<>)) &&
+                   isSupported(type.GetGenericArguments()[0]);
         }
+    }
 
-        return false;
+    private sealed class GenericDictionaryWireTypeSupport : IWireTypeSupport
+    {
+        public bool CanSupport(Type type, Func<Type, bool> isSupported)
+        {
+            if (!type.IsGenericType)
+            {
+                return false;
+            }
+
+            var definition = type.GetGenericTypeDefinition();
+            var arguments = type.GetGenericArguments();
+            return (definition == typeof(Dictionary<,>) || definition == typeof(IDictionary<,>)) &&
+                   arguments[0] == typeof(string) &&
+                   arguments[1] == typeof(object);
+        }
     }
 }

@@ -10,6 +10,44 @@ namespace SpaceBattle.Server;
 /// </summary>
 public sealed class CommandPayloadConverter
 {
+    private readonly IReadOnlyDictionary<Type, Func<JsonElement, string, object?>> _scalarConverters;
+    private readonly IReadOnlyList<(Func<Type, bool> CanConvert, Func<JsonElement, Type, string, object?> Convert)> _shapeConverters;
+
+    public CommandPayloadConverter()
+    {
+        _scalarConverters = new Dictionary<Type, Func<JsonElement, string, object?>>
+        {
+            [typeof(string)] = static (value, wireName) => RequireKind(value, JsonValueKind.String, wireName).GetString(),
+            [typeof(bool)] = ConvertBool,
+            [typeof(byte)] = ConvertByte,
+            [typeof(sbyte)] = ConvertSByte,
+            [typeof(short)] = ConvertInt16,
+            [typeof(ushort)] = ConvertUInt16,
+            [typeof(int)] = ConvertInt32,
+            [typeof(uint)] = ConvertUInt32,
+            [typeof(long)] = ConvertInt64,
+            [typeof(ulong)] = ConvertUInt64,
+            [typeof(float)] = ConvertSingle,
+            [typeof(double)] = ConvertDouble,
+            [typeof(decimal)] = ConvertDecimal,
+            [typeof(Vector)] = static (value, wireName) => ConvertVector(value, wireName),
+            [typeof(MyAngle)] = static (value, wireName) => ConvertAngle(value, wireName)
+        };
+        _shapeConverters =
+        [
+            (static type => type.IsArray,
+                (value, type, wireName) => ConvertArray(value, type.GetElementType()!, wireName)),
+            (static type => IsGenericDictionary(type, out _),
+                (value, _, wireName) => ConvertDictionary(value, wireName)),
+            (static type => IsGenericList(type, out _),
+                (value, type, wireName) =>
+                {
+                    IsGenericList(type, out var elementType);
+                    return ConvertList(value, type, elementType!, wireName);
+                })
+        ];
+    }
+
     public IReadOnlyDictionary<string, object?> Convert(CommandSchema schema, JsonElement args)
     {
         ArgumentNullException.ThrowIfNull(schema);
@@ -115,7 +153,7 @@ public sealed class CommandPayloadConverter
         return value.GetString()!;
     }
 
-    private static object? ConvertValue(JsonElement value, Type targetType, string wireName)
+    private object? ConvertValue(JsonElement value, Type targetType, string wireName)
     {
         var underlying = Nullable.GetUnderlyingType(targetType);
         if (value.ValueKind == JsonValueKind.Null)
@@ -130,98 +168,121 @@ public sealed class CommandPayloadConverter
 
         var type = underlying ?? targetType;
 
-        if (type == typeof(string))
+        if (_scalarConverters.TryGetValue(type, out var scalarConverter))
         {
-            return RequireKind(value, JsonValueKind.String, wireName).GetString();
+            return scalarConverter(value, wireName);
         }
 
-        if (type == typeof(bool))
+        foreach (var (canConvert, convert) in _shapeConverters)
         {
-            if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            if (canConvert(type))
             {
-                throw BadRequest($"Field '{wireName}' must be a boolean.");
+                return convert(value, type, wireName);
             }
-
-            return value.GetBoolean();
-        }
-
-        if (type == typeof(Vector))
-        {
-            return ConvertVector(value, wireName);
-        }
-
-        if (type == typeof(MyAngle))
-        {
-            return ConvertAngle(value, wireName);
-        }
-
-        if (type.IsArray)
-        {
-            return ConvertArray(value, type.GetElementType()!, wireName);
-        }
-
-        if (IsGenericDictionary(type, out _))
-        {
-            return ConvertDictionary(value, wireName);
-        }
-
-        if (IsGenericList(type, out var elementType))
-        {
-            return ConvertList(value, type, elementType!, wireName);
-        }
-
-        if (type.IsPrimitive || type == typeof(decimal))
-        {
-            return ConvertPrimitive(value, type, wireName);
         }
 
         throw BadRequest($"Field '{wireName}' has unsupported type '{targetType.FullName}'.");
     }
 
-    private static object ConvertPrimitive(JsonElement value, Type type, string wireName)
+    private static object ConvertBool(JsonElement value, string wireName)
+    {
+        if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            throw BadRequest($"Field '{wireName}' must be a boolean.");
+        }
+
+        return value.GetBoolean();
+    }
+
+    private static object ConvertByte(JsonElement value, string wireName)
+    {
+        return RequireNumber(value, wireName, "Byte") && value.TryGetByte(out var result)
+            ? result
+            : throw BadRequest($"Field '{wireName}' must be a valid Byte.");
+    }
+
+    private static object ConvertSByte(JsonElement value, string wireName)
+    {
+        return RequireNumber(value, wireName, "SByte") && value.TryGetSByte(out var result)
+            ? result
+            : throw BadRequest($"Field '{wireName}' must be a valid SByte.");
+    }
+
+    private static object ConvertInt16(JsonElement value, string wireName)
+    {
+        return RequireNumber(value, wireName, "Int16") && value.TryGetInt16(out var result)
+            ? result
+            : throw BadRequest($"Field '{wireName}' must be a valid Int16.");
+    }
+
+    private static object ConvertUInt16(JsonElement value, string wireName)
+    {
+        return RequireNumber(value, wireName, "UInt16") && value.TryGetUInt16(out var result)
+            ? result
+            : throw BadRequest($"Field '{wireName}' must be a valid UInt16.");
+    }
+
+    private static object ConvertInt32(JsonElement value, string wireName)
+    {
+        return RequireNumber(value, wireName, "Int32") && value.TryGetInt32(out var result)
+            ? result
+            : throw BadRequest($"Field '{wireName}' must be a valid Int32.");
+    }
+
+    private static object ConvertUInt32(JsonElement value, string wireName)
+    {
+        return RequireNumber(value, wireName, "UInt32") && value.TryGetUInt32(out var result)
+            ? result
+            : throw BadRequest($"Field '{wireName}' must be a valid UInt32.");
+    }
+
+    private static object ConvertInt64(JsonElement value, string wireName)
+    {
+        return RequireNumber(value, wireName, "Int64") && value.TryGetInt64(out var result)
+            ? result
+            : throw BadRequest($"Field '{wireName}' must be a valid Int64.");
+    }
+
+    private static object ConvertUInt64(JsonElement value, string wireName)
+    {
+        return RequireNumber(value, wireName, "UInt64") && value.TryGetUInt64(out var result)
+            ? result
+            : throw BadRequest($"Field '{wireName}' must be a valid UInt64.");
+    }
+
+    private static object ConvertSingle(JsonElement value, string wireName)
+    {
+        RequireNumber(value, wireName, "Single");
+        var result = value.GetSingle();
+        return float.IsFinite(result)
+            ? result
+            : throw BadRequest($"Field '{wireName}' must be a valid Single.");
+    }
+
+    private static object ConvertDouble(JsonElement value, string wireName)
+    {
+        RequireNumber(value, wireName, "Double");
+        var result = value.GetDouble();
+        return double.IsFinite(result)
+            ? result
+            : throw BadRequest($"Field '{wireName}' must be a valid Double.");
+    }
+
+    private static object ConvertDecimal(JsonElement value, string wireName)
+    {
+        return RequireNumber(value, wireName, "Decimal") && value.TryGetDecimal(out var result)
+            ? result
+            : throw BadRequest($"Field '{wireName}' must be a valid Decimal.");
+    }
+
+    private static bool RequireNumber(JsonElement value, string wireName, string typeName)
     {
         if (value.ValueKind != JsonValueKind.Number)
         {
-            throw BadRequest($"Field '{wireName}' must be a valid {type.Name}.");
+            throw BadRequest($"Field '{wireName}' must be a valid {typeName}.");
         }
 
-        if (type == typeof(float))
-        {
-            var singleValue = value.GetSingle();
-            if (!float.IsFinite(singleValue))
-            {
-                throw BadRequest($"Field '{wireName}' must be a valid {type.Name}.");
-            }
-
-            return singleValue;
-        }
-
-        if (type == typeof(double))
-        {
-            var doubleValue = value.GetDouble();
-            if (!double.IsFinite(doubleValue))
-            {
-                throw BadRequest($"Field '{wireName}' must be a valid {type.Name}.");
-            }
-
-            return doubleValue;
-        }
-
-        object? converted = Type.GetTypeCode(type) switch
-        {
-            TypeCode.Byte => value.TryGetByte(out var byteValue) ? byteValue : null,
-            TypeCode.SByte => value.TryGetSByte(out var sbyteValue) ? sbyteValue : null,
-            TypeCode.Int16 => value.TryGetInt16(out var shortValue) ? shortValue : null,
-            TypeCode.UInt16 => value.TryGetUInt16(out var ushortValue) ? ushortValue : null,
-            TypeCode.Int32 => value.TryGetInt32(out var intValue) ? intValue : null,
-            TypeCode.UInt32 => value.TryGetUInt32(out var uintValue) ? uintValue : null,
-            TypeCode.Int64 => value.TryGetInt64(out var longValue) ? longValue : null,
-            TypeCode.UInt64 => value.TryGetUInt64(out var ulongValue) ? ulongValue : null,
-            TypeCode.Decimal => value.TryGetDecimal(out var decimalValue) ? decimalValue : null,
-            _ => null
-        };
-
-        return converted ?? throw BadRequest($"Field '{wireName}' must be a valid {type.Name}.");
+        return true;
     }
 
     private static Vector ConvertVector(JsonElement value, string wireName)
@@ -242,14 +303,9 @@ public sealed class CommandPayloadConverter
             numbers.Add(number);
         }
 
-        try
-        {
-            return new Vector(numbers.ToArray());
-        }
-        catch (ArgumentException)
-        {
-            throw BadRequest($"Field '{wireName}' must be a non-empty array of integers.");
-        }
+        return ConvertOrBadRequest(
+            () => new Vector(numbers.ToArray()),
+            $"Field '{wireName}' must be a non-empty array of integers.");
     }
 
     private static MyAngle ConvertAngle(JsonElement value, string wireName)
@@ -261,17 +317,24 @@ public sealed class CommandPayloadConverter
             throw BadRequest($"Field '{wireName}' must be an object with integer numerator and denominator.");
         }
 
+        return ConvertOrBadRequest(
+            () => new MyAngle(n, d),
+            $"Field '{wireName}' has an invalid angle.");
+    }
+
+    private static T ConvertOrBadRequest<T>(Func<T> convert, string message)
+    {
         try
         {
-            return new MyAngle(n, d);
+            return convert();
         }
         catch (ArgumentException)
         {
-            throw BadRequest($"Field '{wireName}' has an invalid angle.");
+            throw BadRequest(message);
         }
     }
 
-    private static object ConvertArray(JsonElement value, Type elementType, string wireName)
+    private object ConvertArray(JsonElement value, Type elementType, string wireName)
     {
         if (value.ValueKind != JsonValueKind.Array)
         {
@@ -288,7 +351,7 @@ public sealed class CommandPayloadConverter
         return array;
     }
 
-    private static object ConvertList(JsonElement value, Type targetType, Type elementType, string wireName)
+    private object ConvertList(JsonElement value, Type targetType, Type elementType, string wireName)
     {
         if (value.ValueKind != JsonValueKind.Array)
         {
