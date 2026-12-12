@@ -9,17 +9,21 @@ public sealed record ExecutionFailure(string GameId, string MessageId, string Er
 /// </summary>
 public sealed class GameScheduler
 {
+    public const string MigrationCommandType = "__migration__";
+
     private readonly SessionService _sessions;
     private readonly GameCommandExecutor _executor;
     private readonly int _commandsPerGamePerPass;
     private readonly Action<object?> _activateScope;
+    private readonly GamePlacementService? _placement;
     private readonly List<ExecutionFailure> _failures = [];
 
     public GameScheduler(
         SessionService sessions,
         GameCommandExecutor executor,
         int commandsPerGamePerPass,
-        Action<object?> activateScope)
+        Action<object?> activateScope,
+        GamePlacementService? placement = null)
     {
         ArgumentNullException.ThrowIfNull(sessions);
         ArgumentNullException.ThrowIfNull(executor);
@@ -33,6 +37,7 @@ public sealed class GameScheduler
         _executor = executor;
         _commandsPerGamePerPass = commandsPerGamePerPass;
         _activateScope = activateScope;
+        _placement = placement;
     }
 
     public IReadOnlyList<ExecutionFailure> Failures => _failures;
@@ -62,7 +67,19 @@ public sealed class GameScheduler
                 attempted++;
                 try
                 {
-                    _executor.Execute(game, descriptor!);
+                    if (descriptor!.CommandType == MigrationCommandType)
+                    {
+                        if (_placement is null)
+                        {
+                            throw new InvalidOperationException("Migration marker without a placement service.");
+                        }
+
+                        _placement.CompleteMigration(game.GameId);
+                    }
+                    else
+                    {
+                        _executor.Execute(game, descriptor);
+                    }
                 }
                 catch (Exception ex)
                 {

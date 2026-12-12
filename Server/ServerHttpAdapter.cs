@@ -211,6 +211,7 @@ public sealed class ServerHttpAdapter
             ServerEndpointErrorKind.BadRequest => HttpStatusCode.BadRequest,
             ServerEndpointErrorKind.Unauthorized => HttpStatusCode.Unauthorized,
             ServerEndpointErrorKind.NotFound => HttpStatusCode.NotFound,
+            ServerEndpointErrorKind.RateLimited => HttpStatusCode.TooManyRequests,
             ServerEndpointErrorKind.Overloaded or _ => HttpStatusCode.ServiceUnavailable
         };
     }

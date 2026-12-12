@@ -52,13 +52,15 @@ public sealed class SessionService
     private readonly Func<DateTimeOffset> _clock;
     private readonly int _diffRetention;
     private readonly Func<object?>? _scopeFactory;
+    private readonly GamePlacementService? _placement;
 
     public SessionService(
         GameSnapshotBuilder snapshotBuilder,
         TimeSpan idleTimeout,
         Func<DateTimeOffset> clock,
         int diffRetention = 1000,
-        Func<object?>? scopeFactory = null)
+        Func<object?>? scopeFactory = null,
+        GamePlacementService? placement = null)
     {
         ArgumentNullException.ThrowIfNull(snapshotBuilder);
         ArgumentNullException.ThrowIfNull(clock);
@@ -77,14 +79,21 @@ public sealed class SessionService
         _clock = clock;
         _diffRetention = diffRetention;
         _scopeFactory = scopeFactory;
+        _placement = placement;
     }
 
     public CreatedGame CreateGame()
     {
         var gameId = Guid.NewGuid().ToString("D");
+        _placement?.Assign(gameId);
+        var game = new GameContext(gameId, _scopeFactory?.Invoke())
+        {
+            LastProgressAt = _clock()
+        };
+
         lock (_gate)
         {
-            _games.Add(gameId, new GameContext(gameId, _scopeFactory?.Invoke()));
+            _games.Add(gameId, game);
         }
 
         return new CreatedGame(gameId, 0);
@@ -157,6 +166,7 @@ public sealed class SessionService
     public GameSnapshot CaptureGame(GameContext game)
     {
         ArgumentNullException.ThrowIfNull(game);
+        game.LastProgressAt = _clock();
         var diff = _snapshotBuilder.Capture(game);
         if (diff is not null)
         {
@@ -172,6 +182,23 @@ public sealed class SessionService
         lock (_gate)
         {
             return _games.TryGetValue(gameId, out var game) ? game : null;
+        }
+    }
+
+    public bool RemoveGame(string gameId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
+        lock (_gate)
+        {
+            var removedSessions = _sessions.Keys
+                .Where(key => string.Equals(key.GameId, gameId, StringComparison.Ordinal))
+                .ToList();
+            foreach (var key in removedSessions)
+            {
+                _sessions.Remove(key);
+            }
+
+            return _games.Remove(gameId);
         }
     }
 
