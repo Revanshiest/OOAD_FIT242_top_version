@@ -74,7 +74,8 @@ public sealed class MetadataScanner : IMetadataScanner
                 paramMetadata.Add(new ParameterMetadata(
                     param.Position,
                     param.ParameterType,
-                    isAdapter));
+                    isAdapter,
+                    param.Name!));
             }
 
             commands.Add(new CommandMetadata(commandType, paramMetadata));
