@@ -25,6 +25,8 @@ public sealed class GameContext
 
     public GameDiffLog DiffLog { get; } = new();
 
+    public DateTimeOffset LastProgressAt { get; internal set; }
+
     public IReadOnlyDictionary<string, IUObject> Items => _items;
 
     public GameSnapshot? CurrentSnapshot { get; internal set; }

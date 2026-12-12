@@ -34,23 +34,52 @@ public sealed class EndpointService
     private readonly CommandSchemaRegistry _schemas;
     private readonly CommandPayloadConverter _converter;
     private readonly IMessageProducer _queue;
+    private readonly RateLimiter? _rateLimiter;
+    private readonly int _rateLimit;
+    private readonly TimeSpan _rateWindow;
     private readonly HashSet<(string GameId, string SessionId, string MessageId)> _seenMessages = new();
+    private volatile bool _isAccepting = true;
 
     public EndpointService(
         SessionService sessions,
         CommandSchemaRegistry schemas,
         CommandPayloadConverter converter,
-        IMessageProducer queue)
+        IMessageProducer queue,
+        RateLimiter? rateLimiter = null,
+        int rateLimit = 0,
+        TimeSpan? rateWindow = null)
     {
         ArgumentNullException.ThrowIfNull(sessions);
         ArgumentNullException.ThrowIfNull(schemas);
         ArgumentNullException.ThrowIfNull(converter);
         ArgumentNullException.ThrowIfNull(queue);
+        if (rateLimiter is not null)
+        {
+            if (rateLimit <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(rateLimit));
+            }
+
+            if ((rateWindow ?? TimeSpan.Zero) <= TimeSpan.Zero)
+            {
+                throw new ArgumentOutOfRangeException(nameof(rateWindow));
+            }
+        }
+
         _sessions = sessions;
         _schemas = schemas;
         _converter = converter;
         _queue = queue;
+        _rateLimiter = rateLimiter;
+        _rateLimit = rateLimit;
+        _rateWindow = rateWindow ?? TimeSpan.FromMinutes(1);
     }
+
+    public bool IsAccepting => _isAccepting;
+
+    public void StopAccepting() => _isAccepting = false;
+
+    public void ResumeAccepting() => _isAccepting = true;
 
     public CreatedGame CreateGame() => _sessions.CreateGame();
 
@@ -68,6 +97,13 @@ public sealed class EndpointService
                 "MessageId, GameId and CommandType are required.");
         }
 
+        if (!_isAccepting)
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.Overloaded,
+                "Server is stopping and does not accept new messages.");
+        }
+
         var session = _sessions.Validate(envelope.GameId, sessionId, accessToken);
 
         if (!_schemas.TryGet(envelope.CommandType, out var schema))
@@ -83,6 +119,14 @@ public sealed class EndpointService
             if (_seenMessages.Contains(key))
             {
                 return new PostMessageResult(envelope.MessageId, Duplicated: true);
+            }
+
+            if (_rateLimiter is not null &&
+                !_rateLimiter.TryAcquire($"{envelope.GameId}:{session.SessionId}", _rateLimit, _rateWindow))
+            {
+                throw new ServerEndpointException(
+                    ServerEndpointErrorKind.RateLimited,
+                    "Too many messages from this session.");
             }
 
             var args = _converter.Convert(schema!, envelope.Args);

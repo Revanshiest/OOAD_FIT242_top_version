@@ -5,7 +5,8 @@ public enum ServerEndpointErrorKind
     BadRequest,
     Unauthorized,
     NotFound,
-    Overloaded
+    Overloaded,
+    RateLimited
 }
 
 /// <summary>Transport-neutral endpoint failure mapped to HTTP by adapters.</summary>
