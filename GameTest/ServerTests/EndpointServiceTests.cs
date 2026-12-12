@@ -9,7 +9,9 @@ public class EndpointServiceTests
         EndpointService Service,
         BoundedMessageQueue Queue,
         string GameId,
-        JoinedSession Joined);
+        JoinedSession Joined,
+        SessionService Sessions,
+        GameContext Game);
 
     private static Fixture CreateFixture(int capacity = 10)
     {
@@ -25,7 +27,8 @@ public class EndpointServiceTests
         var service = new EndpointService(sessions, schemas, new CommandPayloadConverter(), queue);
         var created = service.CreateGame();
         var joined = service.JoinGame(created.GameId);
-        return new Fixture(service, queue, created.GameId, joined);
+        var game = sessions.FindGame(created.GameId)!;
+        return new Fixture(service, queue, created.GameId, joined, sessions, game);
     }
 
     private static MessageEnvelope Envelope(string gameId, string messageId, string argsJson)
@@ -106,6 +109,56 @@ public class EndpointServiceTests
         fixture.Queue.TryDequeue(out _);
         var retried = fixture.Service.PostMessage(fixture.Joined.SessionId, fixture.Joined.AccessToken, second);
         Assert.False(retried.Duplicated);
+    }
+
+    [Fact]
+    public void GetState_HandlesNotModifiedDiffWatermarkAndSnapshotFallback()
+    {
+        var fixture = CreateFixture();
+        var ship = new PropertyBagObject();
+        ship.setProperty("Pos", new Vector(0, 0));
+        var shipId = fixture.Game.AddObject(ship);
+
+        var firstDiff = fixture.Service.GetState(
+            fixture.GameId, fixture.Joined.SessionId, fixture.Joined.AccessToken, after: 1);
+        Assert.Equal(StatePollKind.Diff, firstDiff.Kind);
+        Assert.Equal(2, firstDiff.CurrentVersion);
+        Assert.Single(firstDiff.Diffs);
+        Assert.Equal(2, firstDiff.Diffs[0].ToVersion);
+
+        var secondJoined = fixture.Service.JoinGame(fixture.GameId);
+        ship.setProperty("Pos", new Vector(3, 0));
+
+        var aDiff = fixture.Service.GetState(
+            fixture.GameId, fixture.Joined.SessionId, fixture.Joined.AccessToken, after: 2);
+        Assert.Equal(StatePollKind.Diff, aDiff.Kind);
+        var bDiff = fixture.Service.GetState(
+            fixture.GameId, secondJoined.SessionId, secondJoined.AccessToken, after: 2);
+        Assert.Equal(StatePollKind.Diff, bDiff.Kind);
+
+        var fallback = fixture.Service.GetState(
+            fixture.GameId, fixture.Joined.SessionId, fixture.Joined.AccessToken, after: 2);
+        Assert.Equal(StatePollKind.Snapshot, fallback.Kind);
+        Assert.NotNull(fallback.Snapshot);
+        Assert.Equal(3, fallback.Snapshot!.Version);
+        Assert.Equal(new[] { 3, 0 }, fallback.Snapshot.Objects[shipId]["Pos"]);
+
+        var notModified = fixture.Service.GetState(
+            fixture.GameId, fixture.Joined.SessionId, fixture.Joined.AccessToken, after: 3);
+        Assert.Equal(StatePollKind.NotModified, notModified.Kind);
+    }
+
+    [Fact]
+    public void GetState_RejectsInvalidCursor()
+    {
+        var fixture = CreateFixture();
+
+        Assert.Equal(ServerEndpointErrorKind.BadRequest,
+            Assert.Throws<ServerEndpointException>(() => fixture.Service.GetState(
+                fixture.GameId, fixture.Joined.SessionId, fixture.Joined.AccessToken, after: -1)).Kind);
+        Assert.Equal(ServerEndpointErrorKind.BadRequest,
+            Assert.Throws<ServerEndpointException>(() => fixture.Service.GetState(
+                fixture.GameId, fixture.Joined.SessionId, fixture.Joined.AccessToken, after: 999)).Kind);
     }
 
     [Fact]

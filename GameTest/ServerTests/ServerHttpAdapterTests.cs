@@ -65,7 +65,15 @@ public class ServerHttpAdapterTests
             ("X-Session-Id", sessionId),
             ("Authorization", $"Bearer {token}")));
         Assert.Equal(200, state.StatusCode);
-        Assert.Contains("\"version\"", state.Body);
+        Assert.Contains("\"currentVersion\"", state.Body);
+
+        var notModified = adapter.Handle(Request(
+            "GET",
+            $"/games/{gameId}/state?after={ExtractVersion(state.Body)}",
+            "",
+            ("X-Session-Id", sessionId),
+            ("Authorization", $"Bearer {token}")));
+        Assert.Equal(304, notModified.StatusCode);
     }
 
     [Fact]
@@ -151,6 +159,12 @@ public class ServerHttpAdapterTests
 
         Assert.Equal(202, adapter.Handle(Post("m1")).StatusCode);
         Assert.Equal(503, adapter.Handle(Post("m2")).StatusCode);
+    }
+
+    private static long ExtractVersion(string json)
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        return doc.RootElement.GetProperty("currentVersion").GetInt64();
     }
 
     private static string ExtractGameId(string json)
