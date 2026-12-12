@@ -1,0 +1,215 @@
+using System.Text.Json;
+
+namespace SpaceBattle.Server;
+
+public sealed record MessageEnvelope(
+    string MessageId,
+    string GameId,
+    string CommandType,
+    JsonElement Args);
+
+public sealed record PostMessageResult(string MessageId, bool Duplicated);
+
+public enum StatePollKind
+{
+    NotModified,
+    Diff,
+    Snapshot
+}
+
+public sealed record StatePollResult(
+    StatePollKind Kind,
+    long CurrentVersion,
+    IReadOnlyList<GameDiff> Diffs,
+    GameSnapshot? Snapshot);
+
+/// <summary>
+/// Transport-neutral write path: validates session and schema, deduplicates
+/// client intents and offers descriptors to the bounded worker queue.
+/// </summary>
+public sealed class EndpointService
+{
+    private readonly object _gate = new();
+    private readonly SessionService _sessions;
+    private readonly CommandSchemaRegistry _schemas;
+    private readonly CommandPayloadConverter _converter;
+    private readonly IMessageProducer _queue;
+    private readonly RateLimiter? _rateLimiter;
+    private readonly int _rateLimit;
+    private readonly TimeSpan _rateWindow;
+    private readonly HashSet<(string GameId, string SessionId, string MessageId)> _seenMessages = new();
+    private volatile bool _isAccepting = true;
+
+    public EndpointService(
+        SessionService sessions,
+        CommandSchemaRegistry schemas,
+        CommandPayloadConverter converter,
+        IMessageProducer queue,
+        RateLimiter? rateLimiter = null,
+        int rateLimit = 0,
+        TimeSpan? rateWindow = null)
+    {
+        ArgumentNullException.ThrowIfNull(sessions);
+        ArgumentNullException.ThrowIfNull(schemas);
+        ArgumentNullException.ThrowIfNull(converter);
+        ArgumentNullException.ThrowIfNull(queue);
+        if (rateLimiter is not null)
+        {
+            if (rateLimit <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(rateLimit));
+            }
+
+            if ((rateWindow ?? TimeSpan.Zero) <= TimeSpan.Zero)
+            {
+                throw new ArgumentOutOfRangeException(nameof(rateWindow));
+            }
+        }
+
+        _sessions = sessions;
+        _schemas = schemas;
+        _converter = converter;
+        _queue = queue;
+        _rateLimiter = rateLimiter;
+        _rateLimit = rateLimit;
+        _rateWindow = rateWindow ?? TimeSpan.FromMinutes(1);
+    }
+
+    public bool IsAccepting => _isAccepting;
+
+    public void StopAccepting() => _isAccepting = false;
+
+    public void ResumeAccepting() => _isAccepting = true;
+
+    public CreatedGame CreateGame() => _sessions.CreateGame();
+
+    public JoinedSession JoinGame(string gameId) => _sessions.JoinGame(gameId);
+
+    public PostMessageResult PostMessage(string sessionId, string accessToken, MessageEnvelope envelope)
+    {
+        ArgumentNullException.ThrowIfNull(envelope);
+        EnsureEnvelopeFields(envelope);
+        EnsureAccepting();
+
+        var session = _sessions.Validate(envelope.GameId, sessionId, accessToken);
+        var schema = RequireSchema(envelope);
+
+        lock (_gate)
+        {
+            var key = (envelope.GameId, session.SessionId, envelope.MessageId);
+            if (_seenMessages.Contains(key))
+            {
+                return new PostMessageResult(envelope.MessageId, Duplicated: true);
+            }
+
+            EnsureRateLimit(envelope, session);
+
+            var args = _converter.Convert(schema, envelope.Args);
+            var descriptor = new CommandDescriptor(
+                envelope.GameId,
+                session.SessionId,
+                envelope.MessageId,
+                envelope.CommandType,
+                args);
+
+            EnqueueOrThrow(descriptor);
+
+            _seenMessages.Add(key);
+            return new PostMessageResult(envelope.MessageId, Duplicated: false);
+        }
+    }
+
+    private static void EnsureEnvelopeFields(MessageEnvelope envelope)
+    {
+        if (string.IsNullOrWhiteSpace(envelope.MessageId) ||
+            string.IsNullOrWhiteSpace(envelope.GameId) ||
+            string.IsNullOrWhiteSpace(envelope.CommandType))
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.BadRequest,
+                "MessageId, GameId and CommandType are required.");
+        }
+    }
+
+    private void EnsureAccepting()
+    {
+        if (!_isAccepting)
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.Overloaded,
+                "Server is stopping and does not accept new messages.");
+        }
+    }
+
+    private CommandSchema RequireSchema(MessageEnvelope envelope)
+    {
+        return _schemas.TryGet(envelope.CommandType, out var schema)
+            ? schema!
+            : throw new ServerEndpointException(
+                ServerEndpointErrorKind.BadRequest,
+                $"Unknown command type '{envelope.CommandType}'.");
+    }
+
+    private void EnsureRateLimit(MessageEnvelope envelope, SessionInfo session)
+    {
+        if (_rateLimiter is not null &&
+            !_rateLimiter.TryAcquire($"{envelope.GameId}:{session.SessionId}", _rateLimit, _rateWindow))
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.RateLimited,
+                "Too many messages from this session.");
+        }
+    }
+
+    private void EnqueueOrThrow(CommandDescriptor descriptor)
+    {
+        if (!_queue.TryEnqueue(descriptor))
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.Overloaded,
+                "Message queue is full.");
+        }
+    }
+
+    public GameSnapshot GetSnapshot(string gameId, string sessionId, string accessToken)
+    {
+        var session = _sessions.Validate(gameId, sessionId, accessToken);
+        return _sessions.GetSnapshot(session);
+    }
+
+    public StatePollResult GetState(string gameId, string sessionId, string accessToken, long after)
+    {
+        if (after < 0)
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.BadRequest,
+                "Query parameter 'after' must be a non-negative version.");
+        }
+
+        var session = _sessions.Validate(gameId, sessionId, accessToken);
+        var snapshot = _sessions.GetSnapshot(session);
+        var currentVersion = snapshot.Version;
+
+        if (after > currentVersion)
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.BadRequest,
+                "Query parameter 'after' is ahead of the current game version.");
+        }
+
+        if (after == currentVersion)
+        {
+            _sessions.AcknowledgeVersion(session, currentVersion);
+            return new StatePollResult(StatePollKind.NotModified, currentVersion, [], null);
+        }
+
+        if (session.Game.DiffLog.TryGetSince(after, currentVersion, out var diffs))
+        {
+            _sessions.AcknowledgeVersion(session, currentVersion);
+            return new StatePollResult(StatePollKind.Diff, currentVersion, diffs!, null);
+        }
+
+        _sessions.AcknowledgeVersion(session, currentVersion);
+        return new StatePollResult(StatePollKind.Snapshot, currentVersion, [], snapshot);
+    }
+}

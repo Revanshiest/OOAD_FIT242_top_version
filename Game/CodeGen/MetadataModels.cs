@@ -13,7 +13,8 @@ public sealed record AdapterInterfaceMetadata(
 public sealed record ParameterMetadata(
     int Index,
     Type ParameterType,
-    bool IsAdapterInterface);
+    bool IsAdapterInterface,
+    string Name = "");
 
 public sealed record CommandMetadata(
     Type CommandType,

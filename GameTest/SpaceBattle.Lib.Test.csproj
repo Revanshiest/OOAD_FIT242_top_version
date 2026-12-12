@@ -38,6 +38,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Game\SpaceBattle.Lib.csproj" />
+    <ProjectReference Include="..\Server\SpaceBattle.Server.csproj" />
   </ItemGroup>
 
   <ItemGroup>
