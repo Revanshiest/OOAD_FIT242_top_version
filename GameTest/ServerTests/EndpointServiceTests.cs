@@ -13,7 +13,7 @@ public class EndpointServiceTests
         SessionService Sessions,
         GameContext Game);
 
-    private static Fixture CreateFixture(int capacity = 10)
+    private static Fixture CreateFixture(int capacity = 10, RateLimiter? rateLimiter = null, int rateLimit = 0, TimeSpan? rateWindow = null)
     {
         var builder = new GameSnapshotBuilder(
             new HashSet<string> { "Pos" },
@@ -24,7 +24,7 @@ public class EndpointServiceTests
             new MetadataScanner(),
             new NamingConventions());
         var queue = new BoundedMessageQueue(capacity, Math.Max(0, capacity - 1));
-        var service = new EndpointService(sessions, schemas, new CommandPayloadConverter(), queue);
+        var service = new EndpointService(sessions, schemas, new CommandPayloadConverter(), queue, rateLimiter, rateLimit, rateWindow);
         var created = service.CreateGame();
         var joined = service.JoinGame(created.GameId);
         var game = sessions.FindGame(created.GameId)!;
@@ -109,6 +109,57 @@ public class EndpointServiceTests
         fixture.Queue.TryDequeue(out _);
         var retried = fixture.Service.PostMessage(fixture.Joined.SessionId, fixture.Joined.AccessToken, second);
         Assert.False(retried.Duplicated);
+    }
+
+    [Fact]
+    public void EndpointService_RejectsInvalidRateLimitConfiguration()
+    {
+        var builder = new GameSnapshotBuilder(new HashSet<string>(), new DefaultSnapshotValueConverter());
+        var sessions = new SessionService(builder, TimeSpan.FromMinutes(1), () => DateTimeOffset.UtcNow);
+        var schemas = CommandSchemaRegistry.Build(typeof(MoveCommand).Assembly, new MetadataScanner(), new NamingConventions());
+        var limiter = new RateLimiter(() => DateTimeOffset.UtcNow);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new EndpointService(sessions, schemas, new CommandPayloadConverter(), new BoundedMessageQueue(10, 9), limiter, rateLimit: 0, rateWindow: TimeSpan.FromMinutes(1)));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new EndpointService(sessions, schemas, new CommandPayloadConverter(), new BoundedMessageQueue(10, 9), limiter, rateLimit: 1, rateWindow: TimeSpan.Zero));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new EndpointService(sessions, schemas, new CommandPayloadConverter(), new BoundedMessageQueue(10, 9), limiter, rateLimit: 1, rateWindow: null));
+    }
+
+    [Fact]
+    public void PostMessage_StopAcceptingRejectsAndResumeAccepts()
+    {
+        var fixture = CreateFixture();
+        var envelope = Envelope(fixture.GameId, "m1", """{ "targetId": "ship-1" }""");
+
+        fixture.Service.StopAccepting();
+
+        Assert.Equal(ServerEndpointErrorKind.Overloaded,
+            Assert.Throws<ServerEndpointException>(() =>
+                fixture.Service.PostMessage(fixture.Joined.SessionId, fixture.Joined.AccessToken, envelope)).Kind);
+
+        fixture.Service.ResumeAccepting();
+        Assert.False(fixture.Service.PostMessage(fixture.Joined.SessionId, fixture.Joined.AccessToken, envelope).Duplicated);
+    }
+
+    [Fact]
+    public void PostMessage_RateLimiterRejectsExcessButDuplicateStillSucceeds()
+    {
+        var now = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var limiter = new RateLimiter(() => now);
+        var fixture = CreateFixture(rateLimiter: limiter, rateLimit: 1, rateWindow: TimeSpan.FromSeconds(60));
+        var first = Envelope(fixture.GameId, "m1", """{ "targetId": "ship-1" }""");
+        var second = Envelope(fixture.GameId, "m2", """{ "targetId": "ship-2" }""");
+
+        fixture.Service.PostMessage(fixture.Joined.SessionId, fixture.Joined.AccessToken, first);
+        Assert.Equal(ServerEndpointErrorKind.RateLimited,
+            Assert.Throws<ServerEndpointException>(() =>
+                fixture.Service.PostMessage(fixture.Joined.SessionId, fixture.Joined.AccessToken, second)).Kind);
+        Assert.True(fixture.Service.PostMessage(fixture.Joined.SessionId, fixture.Joined.AccessToken, first).Duplicated);
+
+        now = now.AddSeconds(61);
+        Assert.False(fixture.Service.PostMessage(fixture.Joined.SessionId, fixture.Joined.AccessToken, second).Duplicated);
     }
 
     [Fact]

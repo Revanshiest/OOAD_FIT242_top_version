@@ -95,6 +95,39 @@ public class SessionServiceTests
     }
 
     [Fact]
+    public void RemoveGame_RemovesSessionsAndMissingGameReturnsFalse()
+    {
+        var service = CreateService();
+        var created = service.CreateGame();
+        var joined = service.JoinGame(created.GameId);
+        var other = service.CreateGame();
+        var otherJoined = service.JoinGame(other.GameId);
+
+        Assert.True(service.RemoveGame(created.GameId));
+        Assert.Null(service.FindGame(created.GameId));
+        Assert.Throws<ServerEndpointException>(() =>
+            service.Validate(created.GameId, joined.SessionId, joined.AccessToken));
+        Assert.NotNull(service.Validate(other.GameId, otherJoined.SessionId, otherJoined.AccessToken));
+        Assert.False(service.RemoveGame(created.GameId));
+    }
+
+    [Fact]
+    public void CreateGame_WithPlacementAssignsShard()
+    {
+        var builder = new GameSnapshotBuilder(new HashSet<string>(), new DefaultSnapshotValueConverter());
+        var placement = new GamePlacementService(shardCount: 2, maxGamesPerShard: 10);
+        var service = new SessionService(
+            builder,
+            TimeSpan.FromMinutes(1),
+            () => DateTimeOffset.UtcNow,
+            placement: placement);
+
+        var created = service.CreateGame();
+
+        Assert.Equal(0, placement.GetPlacement(created.GameId).ShardId);
+    }
+
+    [Fact]
     public void Validate_ExpiresIdleSession()
     {
         var now = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
