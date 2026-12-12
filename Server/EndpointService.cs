@@ -1,0 +1,100 @@
+using System.Text.Json;
+
+namespace SpaceBattle.Server;
+
+public sealed record MessageEnvelope(
+    string MessageId,
+    string GameId,
+    string CommandType,
+    JsonElement Args);
+
+public sealed record PostMessageResult(string MessageId, bool Duplicated);
+
+/// <summary>
+/// Transport-neutral write path: validates session and schema, deduplicates
+/// client intents and offers descriptors to the bounded worker queue.
+/// </summary>
+public sealed class EndpointService
+{
+    private readonly object _gate = new();
+    private readonly SessionService _sessions;
+    private readonly CommandSchemaRegistry _schemas;
+    private readonly CommandPayloadConverter _converter;
+    private readonly IMessageProducer _queue;
+    private readonly HashSet<(string GameId, string SessionId, string MessageId)> _seenMessages = new();
+
+    public EndpointService(
+        SessionService sessions,
+        CommandSchemaRegistry schemas,
+        CommandPayloadConverter converter,
+        IMessageProducer queue)
+    {
+        ArgumentNullException.ThrowIfNull(sessions);
+        ArgumentNullException.ThrowIfNull(schemas);
+        ArgumentNullException.ThrowIfNull(converter);
+        ArgumentNullException.ThrowIfNull(queue);
+        _sessions = sessions;
+        _schemas = schemas;
+        _converter = converter;
+        _queue = queue;
+    }
+
+    public CreatedGame CreateGame() => _sessions.CreateGame();
+
+    public JoinedSession JoinGame(string gameId) => _sessions.JoinGame(gameId);
+
+    public PostMessageResult PostMessage(string sessionId, string accessToken, MessageEnvelope envelope)
+    {
+        ArgumentNullException.ThrowIfNull(envelope);
+        if (string.IsNullOrWhiteSpace(envelope.MessageId) ||
+            string.IsNullOrWhiteSpace(envelope.GameId) ||
+            string.IsNullOrWhiteSpace(envelope.CommandType))
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.BadRequest,
+                "MessageId, GameId and CommandType are required.");
+        }
+
+        var session = _sessions.Validate(envelope.GameId, sessionId, accessToken);
+
+        if (!_schemas.TryGet(envelope.CommandType, out var schema))
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.BadRequest,
+                $"Unknown command type '{envelope.CommandType}'.");
+        }
+
+        lock (_gate)
+        {
+            var key = (envelope.GameId, session.SessionId, envelope.MessageId);
+            if (_seenMessages.Contains(key))
+            {
+                return new PostMessageResult(envelope.MessageId, Duplicated: true);
+            }
+
+            var args = _converter.Convert(schema!, envelope.Args);
+            var descriptor = new CommandDescriptor(
+                envelope.GameId,
+                session.SessionId,
+                envelope.MessageId,
+                envelope.CommandType,
+                args);
+
+            if (!_queue.TryEnqueue(descriptor))
+            {
+                throw new ServerEndpointException(
+                    ServerEndpointErrorKind.Overloaded,
+                    "Message queue is full.");
+            }
+
+            _seenMessages.Add(key);
+            return new PostMessageResult(envelope.MessageId, Duplicated: false);
+        }
+    }
+
+    public GameSnapshot GetSnapshot(string gameId, string sessionId, string accessToken)
+    {
+        var session = _sessions.Validate(gameId, sessionId, accessToken);
+        return _sessions.GetSnapshot(session);
+    }
+}
