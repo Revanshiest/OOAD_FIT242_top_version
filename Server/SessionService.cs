@@ -1,0 +1,279 @@
+using System.Security.Cryptography;
+using System.Text;
+
+namespace SpaceBattle.Server;
+
+public sealed record CreatedGame(string GameId, long Version);
+
+public sealed record JoinedSession(string SessionId, string AccessToken, GameSnapshot Snapshot);
+
+public sealed class SessionInfo
+{
+    internal SessionInfo(
+        string gameId,
+        string sessionId,
+        string accessToken,
+        GameContext game,
+        DateTimeOffset lastSeen,
+        long cursorVersion)
+    {
+        GameId = gameId;
+        SessionId = sessionId;
+        AccessToken = accessToken;
+        Game = game;
+        LastSeen = lastSeen;
+        CursorVersion = cursorVersion;
+    }
+
+    public string GameId { get; }
+
+    public string SessionId { get; }
+
+    public GameContext Game { get; }
+
+    public long CursorVersion { get; internal set; }
+
+    internal string AccessToken { get; }
+
+    internal DateTimeOffset LastSeen { get; set; }
+}
+
+/// <summary>
+/// Owns game creation and client subscriptions. A session is only a
+/// subscription for diffs and command attribution, not a player or avatar.
+/// </summary>
+public sealed class SessionService
+{
+    private readonly object _gate = new();
+    private readonly Dictionary<string, GameContext> _games = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string GameId, string SessionId), SessionInfo> _sessions = new();
+    private readonly GameSnapshotBuilder _snapshotBuilder;
+    private readonly TimeSpan _idleTimeout;
+    private readonly Func<DateTimeOffset> _clock;
+    private readonly int _diffRetention;
+    private readonly Func<object?>? _scopeFactory;
+    private readonly GamePlacementService? _placement;
+
+    public SessionService(
+        GameSnapshotBuilder snapshotBuilder,
+        TimeSpan idleTimeout,
+        Func<DateTimeOffset> clock,
+        int diffRetention = 1000,
+        Func<object?>? scopeFactory = null,
+        GamePlacementService? placement = null)
+    {
+        ArgumentNullException.ThrowIfNull(snapshotBuilder);
+        ArgumentNullException.ThrowIfNull(clock);
+        if (idleTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(idleTimeout));
+        }
+
+        if (diffRetention <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(diffRetention));
+        }
+
+        _snapshotBuilder = snapshotBuilder;
+        _idleTimeout = idleTimeout;
+        _clock = clock;
+        _diffRetention = diffRetention;
+        _scopeFactory = scopeFactory;
+        _placement = placement;
+    }
+
+    public CreatedGame CreateGame()
+    {
+        var gameId = Guid.NewGuid().ToString("D");
+        _placement?.Assign(gameId);
+        var game = new GameContext(gameId, _scopeFactory?.Invoke())
+        {
+            LastProgressAt = _clock()
+        };
+
+        lock (_gate)
+        {
+            _games.Add(gameId, game);
+        }
+
+        return new CreatedGame(gameId, 0);
+    }
+
+    public JoinedSession JoinGame(string gameId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
+
+        var game = RequireGame(gameId);
+
+        var snapshot = CaptureGame(game);
+        var sessionId = Guid.NewGuid().ToString("D");
+        var accessToken = CreateAccessToken();
+        var now = _clock();
+
+        lock (_gate)
+        {
+            _sessions.Add(
+                (gameId, sessionId),
+                new SessionInfo(gameId, sessionId, accessToken, game, now, snapshot.Version));
+        }
+
+        return new JoinedSession(sessionId, accessToken, snapshot);
+    }
+
+    public SessionInfo Validate(string gameId, string sessionId, string accessToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(accessToken);
+
+        lock (_gate)
+        {
+            var session = RequireSessionLocked(gameId, sessionId);
+            EnsureTokenMatches(session, accessToken);
+            EnsureSessionNotExpired(session);
+            return session;
+        }
+    }
+
+    public GameSnapshot GetSnapshot(SessionInfo session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        return CaptureGame(session.Game);
+    }
+
+    public GameSnapshot CaptureGame(GameContext game)
+    {
+        ArgumentNullException.ThrowIfNull(game);
+        game.LastProgressAt = _clock();
+        var diff = _snapshotBuilder.Capture(game);
+        if (diff is not null)
+        {
+            game.DiffLog.Append(diff, _diffRetention);
+        }
+
+        return game.CurrentSnapshot!;
+    }
+
+    public GameContext? FindGame(string gameId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
+        lock (_gate)
+        {
+            return _games.TryGetValue(gameId, out var game) ? game : null;
+        }
+    }
+
+    public bool RemoveGame(string gameId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
+        lock (_gate)
+        {
+            var removedSessions = _sessions.Keys
+                .Where(key => string.Equals(key.GameId, gameId, StringComparison.Ordinal))
+                .ToList();
+            foreach (var key in removedSessions)
+            {
+                _sessions.Remove(key);
+            }
+
+            return _games.Remove(gameId);
+        }
+    }
+
+    public IReadOnlyList<GameContext> GetGames()
+    {
+        lock (_gate)
+        {
+            return _games.Values.ToList();
+        }
+    }
+
+    public void AcknowledgeVersion(SessionInfo session, long version)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        AdvanceCursor(session, version);
+        TrimDiffLog(session.Game);
+    }
+
+    private GameContext RequireGame(string gameId)
+    {
+        lock (_gate)
+        {
+            if (!_games.TryGetValue(gameId, out var game))
+            {
+                throw new ServerEndpointException(ServerEndpointErrorKind.NotFound, $"Game '{gameId}' was not found.");
+            }
+
+            return game;
+        }
+    }
+
+    private SessionInfo RequireSessionLocked(string gameId, string sessionId)
+    {
+        return _sessions.TryGetValue((gameId, sessionId), out var session)
+            ? session
+            : throw new ServerEndpointException(ServerEndpointErrorKind.Unauthorized, "Unknown session.");
+    }
+
+    private static void EnsureTokenMatches(SessionInfo session, string accessToken)
+    {
+        if (!FixedTimeEquals(session.AccessToken, accessToken))
+        {
+            throw new ServerEndpointException(ServerEndpointErrorKind.Unauthorized, "Invalid access token.");
+        }
+    }
+
+    private void EnsureSessionNotExpired(SessionInfo session)
+    {
+        var now = _clock();
+        if (now - session.LastSeen > _idleTimeout)
+        {
+            _sessions.Remove((session.GameId, session.SessionId));
+            throw new ServerEndpointException(ServerEndpointErrorKind.Unauthorized, "Session expired.");
+        }
+
+        session.LastSeen = now;
+    }
+
+    private static void AdvanceCursor(SessionInfo session, long version)
+    {
+        if (version > session.CursorVersion)
+        {
+            session.CursorVersion = version;
+        }
+    }
+
+    private void TrimDiffLog(GameContext game)
+    {
+        lock (_gate)
+        {
+            var cursors = _sessions.Values
+                .Where(session => string.Equals(session.GameId, game.GameId, StringComparison.Ordinal))
+                .Select(session => session.CursorVersion)
+                .ToList();
+            if (cursors.Count == 0)
+            {
+                return;
+            }
+
+            game.DiffLog.TrimToWatermark(cursors.Min());
+        }
+    }
+
+    private static string CreateAccessToken()
+    {
+        var bytes = RandomNumberGenerator.GetBytes(32);
+        return Convert.ToBase64String(bytes)
+            .Replace('+', '-')
+            .Replace('/', '_')
+            .TrimEnd('=');
+    }
+
+    private static bool FixedTimeEquals(string expected, string actual)
+    {
+        var expectedBytes = Encoding.UTF8.GetBytes(expected);
+        var actualBytes = Encoding.UTF8.GetBytes(actual);
+        return expectedBytes.Length == actualBytes.Length &&
+               CryptographicOperations.FixedTimeEquals(expectedBytes, actualBytes);
+    }
+}
