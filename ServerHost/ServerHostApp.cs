@@ -12,12 +12,18 @@ namespace SpaceBattle.Server.Host;
 public sealed class ServerHostApp : IDisposable
 {
     public static readonly IReadOnlySet<string> DefaultAllowedProperties =
-        new HashSet<string>(StringComparer.Ordinal) { "Pos", "Velocity", "Angle" };
+        new HashSet<string>(StringComparer.Ordinal) { "Pos", "Speed", "Angle" };
+
+    private static readonly TimeSpan DefaultRateWindow = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan MaintenanceInterval = TimeSpan.FromSeconds(10);
 
     private readonly AutoResetEvent _workAvailable = new(initialState: false);
     private readonly CancellationTokenSource _cts = new();
+    private readonly Func<DateTimeOffset> _clock;
     private readonly TimeSpan _softStopTimeout;
     private readonly TimeSpan _watchdogTimeout;
+    private readonly TimeSpan _rateWindow;
+    private DateTimeOffset _nextMaintenanceAt;
     private Thread? _workerThread;
     private bool _disposed;
 
@@ -30,8 +36,11 @@ public sealed class ServerHostApp : IDisposable
     {
         Options = options ?? ServerOptions.Default;
         var now = clock ?? (() => DateTimeOffset.UtcNow);
+        _clock = now;
         _softStopTimeout = softStopTimeout ?? TimeSpan.FromSeconds(5);
         _watchdogTimeout = watchdogTimeout ?? TimeSpan.FromSeconds(30);
+        _rateWindow = DefaultRateWindow;
+        _nextMaintenanceAt = now() + MaintenanceInterval;
 
         ServerScope = InitializeServerScope();
 
@@ -66,7 +75,7 @@ public sealed class ServerHostApp : IDisposable
             Queue,
             RateLimiter,
             rateLimit: 100,
-            rateWindow: TimeSpan.FromSeconds(1));
+            rateWindow: _rateWindow);
 
         Router = new MessageRouter(
             Queue,
@@ -154,12 +163,12 @@ public sealed class ServerHostApp : IDisposable
 
     public DrainResult Stop(TimeSpan? timeout = null)
     {
-        var result = Runtime.Stop(timeout ?? _softStopTimeout);
+        Endpoint.StopAccepting();
         _cts.Cancel();
         _workAvailable.Set();
         _workerThread?.Join(TimeSpan.FromSeconds(5));
         _workerThread = null;
-        return result;
+        return Runtime.Stop(timeout ?? _softStopTimeout);
     }
 
     public void Dispose()
@@ -182,7 +191,14 @@ public sealed class ServerHostApp : IDisposable
         {
             var routed = Router.RoutePending();
             var executed = Scheduler.RunPass();
-            Watchdog.Check();
+
+            var now = _clock();
+            if (now >= _nextMaintenanceAt)
+            {
+                Watchdog.Check();
+                RateLimiter.Prune(_rateWindow);
+                _nextMaintenanceAt = now + MaintenanceInterval;
+            }
 
             if (routed == 0 && executed == 0)
             {
