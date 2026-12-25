@@ -88,3 +88,11 @@ Dictionary-backed реализация `IUObject`: `setProperty`/`getProperty` �
 - `GameTest/ServerTests/GameContextTests.cs` (новый)
 - `GameTest/ServerTests/SnapshotBuilderTests.cs` (новый)
 - `GameTest/ServerTests/SnapshotValueConverterTests.cs` (новый)
+
+## 7. Последующие доработки
+- [SnapshotValueConverter.cs](../../Server/SnapshotValueConverter.cs):
+  - поля `n`/`m` у `MyAngle` кэшируются в `static readonly FieldInfo` вместо вызова `GetField` на каждый угол;
+  - добавлена проверка конечности `float`/`double` (`NaN` и `Infinity` бросают `InvalidOperationException` до сериализации);
+  - добавлена защита от циклических ссылок в словарях и коллекциях через `ReferenceEqualityComparer.Instance` (общие не-циклические ссылки по-прежнему допускаются).
+- [GameSnapshotBuilder.cs](../../Server/GameSnapshotBuilder.cs): в `SequencesEqual` добавлен `Dispose()` обоих enumerator'ов в `finally`.
+- [SnapshotValueConverterTests.cs](../../GameTest/ServerTests/SnapshotValueConverterTests.cs): добавлены тесты на `NaN`/`Infinity`, циклические ссылки в списке и словаре и общую ссылку.

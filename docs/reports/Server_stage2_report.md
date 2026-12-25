@@ -117,3 +117,7 @@ GET  /games/{gameId}/state?after=<version>
 - `GameTest/ServerTests/BoundedMessageQueueTests.cs` (новый)
 - `GameTest/ServerTests/EndpointServiceTests.cs` (новый)
 - `GameTest/ServerTests/ServerHttpAdapterTests.cs` (новый)
+
+## 7. Последующие доработки
+- [EndpointService.cs](../../Server/EndpointService.cs): дедупликационный словарь `_seenMessages` ограничен параметром `maxSeenMessages` (по умолчанию `100_000`) с FIFO-вытеснением самых старых ключей через `_seenOrder`, чтобы исключить неограниченный рост памяти в долгоживущем процессе.
+- [EndpointServiceTests.cs](../../GameTest/ServerTests/EndpointServiceTests.cs): добавлен тест вытеснения старого `messageId` при достижении лимита и проверки `maxSeenMessages <= 0`.

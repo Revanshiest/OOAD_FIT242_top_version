@@ -94,3 +94,75 @@ Watchdog проверяет игры с ожидающими командами:
 - `GameTest/ServerTests/SessionServiceTests.cs`
 - `GameTest/ServerTests/GameSchedulerTests.cs`
 - `GameTest/ServerTests/ServerHttpAdapterTests.cs`
+
+## 8. Доработка надёжности очереди и журнала ошибок
+
+Добавлены два компактных улучшения поверх этапов 4–5 с полной обратной совместимостью существующих конструкторов и контрактов:
+
+### Сквозной учёт активных команд и лимит локальной очереди игры
+- [BoundedMessageQueue.cs](../../Server/BoundedMessageQueue.cs) — добавлены опциональный флаг `trackInFlight`, свойство `ActiveCount` и метод `Release()`. В режиме `trackInFlight: true` лимиты `Capacity` и `SoftLimit` ограничивают все принятые, но ещё не завершённые команды (входная очередь + локальные очереди игр + исполняемые).
+- [GameContext.cs](../../Server/GameContext.cs) — добавлены опциональный параметр `maxQueueLength` и метод `TryEnqueue(CommandDescriptor)`. Существующий `Enqueue` делегирует в `TryEnqueue` и бросает `InvalidOperationException` при переполнении.
+- [MessageRouter.cs](../../Server/MessageRouter.cs) — переведён на `game.TryEnqueue`; добавлены счётчик `DroppedCount`, опциональный callback `onDropped` и общий helper `NotifyDropped()` для orphan- и переполненных команд.
+- [GameScheduler.cs](../../Server/GameScheduler.cs) — добавлен опциональный callback `onCommandFinished`, вызываемый в `finally` после каждой команды.
+
+### Ограниченный журнал ошибок исполнения
+- [CommandErrorLog.cs](../../Server/CommandErrorLog.cs) (новый) — узкий интерфейс `ICommandErrorSink` и потокобезопасная реализация `BoundedCommandErrorLog(capacity)` с вытеснением старых записей при достижении лимита и счётчиком `TotalRecorded`. Свойство `Failures` возвращает снимок-копию (`ToArray()`) под `lock`, чтобы чтение было безопасно при одновременной записи.
+- [GameScheduler.cs](../../Server/GameScheduler.cs) — принимает опциональный `ICommandErrorSink? errorSink = null` (по умолчанию использует `BoundedCommandErrorLog`); свойство `Failures` сохранено для совместимости.
+
+### Результаты повторной проверки
+- `dotnet format --verify-no-changes` — без замечаний;
+- `dotnet build SpaceBattle.sln -c Release` — 0 предупреждений, 0 ошибок;
+- `dotnet test GameTest/SpaceBattle.Lib.Test.csproj -c Release --no-build /p:CollectCoverage=true /p:Threshold=100 /p:ThresholdType=line` — **232 теста пройдено, 0 упало**;
+- покрытие: `SpaceBattle.Lib` — **100% / 100% / 100%**, `SpaceBattle.Server` — **100% line / 99.69% branch / 100% method**.
+
+### Файлы доработки
+- `Server/CommandErrorLog.cs` (новый)
+- `Server/BoundedMessageQueue.cs`
+- `Server/GameContext.cs`
+- `Server/MessageRouter.cs`
+- `Server/GameScheduler.cs`
+- `GameTest/ServerTests/CommandErrorLogTests.cs` (новый)
+- `GameTest/ServerTests/BoundedMessageQueueTests.cs`
+- `GameTest/ServerTests/GameContextTests.cs`
+- `GameTest/ServerTests/MessageRouterTests.cs`
+- `GameTest/ServerTests/GameSchedulerTests.cs`
+
+## 9. P0-доработки и запускаемый HTTP-хост (`SpaceBattle.Server.Host`)
+
+### P0-фиксы в `Server/`
+- [ServerHttpAdapter.cs](../../Server/ServerHttpAdapter.cs) — добавлен лимит размера тела запроса `maxMessageBytes` (проверка UTF-8 байтов до `JsonDocument.Parse`, ответ `413 Payload Too Large`).
+- [GamePlacementService.cs](../../Server/GamePlacementService.cs) и [SessionService.cs](../../Server/SessionService.cs) — добавлен метод `Release(gameId)`, вызываемый из `RemoveGame` для освобождения слота шарда.
+- [RateLimiter.cs](../../Server/RateLimiter.cs) — добавлены `TrackedKeyCount` и `Prune(TimeSpan window)` для очистки истёкших ключей.
+- [GameScheduler.cs](../../Server/GameScheduler.cs) — добавлен опциональный `getCurrentScope` с восстановлением предыдущего IoC-скоупа в `finally` после прохода по игре.
+- [ServerRuntime.cs](../../Server/ServerRuntime.cs) — `IsDrained()` теперь проверяет `_input.ActiveCount == 0`.
+
+### Хост `ServerHost/`
+- [SpaceBattle.Server.Host.csproj](../../ServerHost/SpaceBattle.Server.Host.csproj) — проект на `Microsoft.NET.Sdk.Web` (`net10.0`), добавлен в `SpaceBattle.sln` без новых NuGet-пакетов.
+- [appsettings.json](../../ServerHost/appsettings.json) — дефолтный конфиг `ServerOptions` из ТЗ.
+- [ServerHostApp.cs](../../ServerHost/ServerHostApp.cs) — composition root: инициализирует `App.Scopes.InitCommand`, регистрирует доступ к `Pos`, `Speed`, `Angle` и запускает существующий `RegisterGeneratedDependenciesCommand` для `typeof(MoveCommand).Assembly`; связывает `SnapshotBuilder` (`Pos`, `Velocity`, `Angle`), `SessionService`, `BoundedMessageQueue(trackInFlight: true)`, `EndpointService`, `MessageRouter`, `BoundedCommandErrorLog`, `GameCommandExecutor`, `GameScheduler`, `GameWatchdog`, `ServerRuntime` и `ServerHttpAdapter`; крутит фоновый воркер с `AutoResetEvent`.
+- [Program.cs](../../ServerHost/Program.cs) — настройка Kestrel (`MaxRequestBodySize`), чтение `ServerOptions`, graceful stop по `ApplicationStopping` и проброс HTTP-запросов в `ServerHostApp.HandleHttp`.
+
+### Результаты проверок
+- `dotnet format --verify-no-changes` — без замечаний;
+- `dotnet build SpaceBattle.sln -c Release` — 0 предупреждений, 0 ошибок (4 проекта);
+- `dotnet test GameTest/SpaceBattle.Lib.Test.csproj -c Release --no-build /p:CollectCoverage=true /p:Threshold=100 /p:ThresholdType=line` — **235 тестов пройдено, 0 упало**;
+- покрытие: `SpaceBattle.Lib` — **100% / 100% / 100%**, `SpaceBattle.Server` — **100% / 100% / 100%** (line / branch / method);
+- живой HTTP smoke-test на `http://127.0.0.1:5099`: `POST /games` (`201`), два `POST /games/{id}/join` (`200`, версия `1`), `GET /games/{id}/state?after=1` (`304`), невалидный JSON на `POST /messages` (`400`), `stderr` пуст.
+
+### Файлы этапа
+- `Server/ServerHttpAdapter.cs`
+- `Server/GamePlacementService.cs`
+- `Server/SessionService.cs`
+- `Server/RateLimiter.cs`
+- `Server/GameScheduler.cs`
+- `Server/ServerRuntime.cs`
+- `ServerHost/SpaceBattle.Server.Host.csproj` (новый)
+- `ServerHost/appsettings.json` (новый)
+- `ServerHost/ServerHostApp.cs` (новый)
+- `ServerHost/Program.cs` (новый)
+- `SpaceBattle.sln`
+- `GameTest/ServerTests/ServerHttpAdapterTests.cs`
+- `GameTest/ServerTests/GamePlacementServiceTests.cs`
+- `GameTest/ServerTests/SessionServiceTests.cs`
+- `GameTest/ServerTests/RateLimiterTests.cs`
+- `GameTest/ServerTests/GameSchedulerTests.cs`
