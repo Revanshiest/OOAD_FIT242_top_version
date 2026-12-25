@@ -17,7 +17,10 @@ public class RateLimiterTests
 
         now = now.AddSeconds(61);
 
+        Assert.Equal(0, limiter.Prune(TimeSpan.FromSeconds(60)) - 2);
+        Assert.Equal(0, limiter.TrackedKeyCount);
         Assert.True(limiter.TryAcquire("a", 2, TimeSpan.FromSeconds(60)));
+        Assert.Equal(1, limiter.TrackedKeyCount);
     }
 
     [Fact]
@@ -27,6 +30,7 @@ public class RateLimiterTests
         Assert.Throws<ArgumentException>(() => limiter.TryAcquire(" ", 1, TimeSpan.FromSeconds(1)));
         Assert.Throws<ArgumentOutOfRangeException>(() => limiter.TryAcquire("a", 0, TimeSpan.FromSeconds(1)));
         Assert.Throws<ArgumentOutOfRangeException>(() => limiter.TryAcquire("a", 1, TimeSpan.Zero));
+        Assert.Throws<ArgumentOutOfRangeException>(() => limiter.Prune(TimeSpan.Zero));
         Assert.Throws<ArgumentNullException>(() => new RateLimiter(null!));
     }
 }

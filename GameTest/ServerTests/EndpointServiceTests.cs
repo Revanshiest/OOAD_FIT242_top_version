@@ -112,6 +112,26 @@ public class EndpointServiceTests
     }
 
     [Fact]
+    public void PostMessage_EvictsOldestSeenMessageWhenLimitIsReached()
+    {
+        var builder = new GameSnapshotBuilder(new HashSet<string> { "Pos" }, new DefaultSnapshotValueConverter());
+        var sessions = new SessionService(builder, TimeSpan.FromMinutes(1), () => DateTimeOffset.UtcNow);
+        var schemas = CommandSchemaRegistry.Build(typeof(MoveCommand).Assembly, new MetadataScanner(), new NamingConventions());
+        var queue = new BoundedMessageQueue(10, 9);
+        var service = new EndpointService(sessions, schemas, new CommandPayloadConverter(), queue, maxSeenMessages: 1);
+        var created = service.CreateGame();
+        var joined = service.JoinGame(created.GameId);
+        var first = Envelope(created.GameId, "m1", """{ "targetId": "ship-1" }""");
+        var second = Envelope(created.GameId, "m2", """{ "targetId": "ship-1" }""");
+
+        Assert.False(service.PostMessage(joined.SessionId, joined.AccessToken, first).Duplicated);
+        Assert.False(service.PostMessage(joined.SessionId, joined.AccessToken, second).Duplicated);
+        Assert.False(service.PostMessage(joined.SessionId, joined.AccessToken, first).Duplicated);
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new EndpointService(sessions, schemas, new CommandPayloadConverter(), queue, maxSeenMessages: 0));
+    }
+
+    [Fact]
     public void EndpointService_RejectsInvalidRateLimitConfiguration()
     {
         var builder = new GameSnapshotBuilder(new HashSet<string>(), new DefaultSnapshotValueConverter());

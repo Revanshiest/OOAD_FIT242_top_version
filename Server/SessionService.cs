@@ -176,7 +176,13 @@ public sealed class SessionService
                 _sessions.Remove(key);
             }
 
-            return _games.Remove(gameId);
+            var removed = _games.Remove(gameId);
+            if (removed)
+            {
+                _placement?.Release(gameId);
+            }
+
+            return removed;
         }
     }
 

@@ -125,6 +125,8 @@ public class SessionServiceTests
         var created = service.CreateGame();
 
         Assert.Equal(0, placement.GetPlacement(created.GameId).ShardId);
+        Assert.True(service.RemoveGame(created.GameId));
+        Assert.Equal(0, placement.GetShardGameCount(0));
     }
 
     [Fact]

@@ -16,7 +16,18 @@ public interface ISnapshotValueConverter
 /// </summary>
 public sealed class DefaultSnapshotValueConverter : ISnapshotValueConverter
 {
+    private static readonly FieldInfo AngleNumeratorField =
+        typeof(MyAngle).GetField("n", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+    private static readonly FieldInfo AngleDenominatorField =
+        typeof(MyAngle).GetField("m", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
     public object? Convert(object? value)
+    {
+        return ConvertCore(value, new HashSet<object>(ReferenceEqualityComparer.Instance));
+    }
+
+    private object? ConvertCore(object? value, HashSet<object> activeContainers)
     {
         return value switch
         {
@@ -31,13 +42,17 @@ public sealed class DefaultSnapshotValueConverter : ISnapshotValueConverter
             uint unsignedInteger => unsignedInteger,
             long longInteger => longInteger,
             ulong unsignedLong => unsignedLong,
-            float single => single,
-            double precision => precision,
+            float single => float.IsFinite(single)
+                ? single
+                : throw new InvalidOperationException($"Non-finite float value '{single}' is not supported in snapshots."),
+            double precision => double.IsFinite(precision)
+                ? precision
+                : throw new InvalidOperationException($"Non-finite double value '{precision}' is not supported in snapshots."),
             decimal money => money,
             Vector vector => vector.vector.ToArray(),
             MyAngle angle => ConvertAngle(angle),
-            IDictionary<string, object?> dictionary => ConvertDictionary(dictionary),
-            IEnumerable sequence => ConvertSequence(sequence),
+            IDictionary<string, object?> dictionary => ConvertDictionary(dictionary, activeContainers),
+            IEnumerable sequence => ConvertSequence(sequence, activeContainers),
             _ => throw new InvalidOperationException(
                 $"Unsupported snapshot property type '{value.GetType().FullName}'.")
         };
@@ -46,36 +61,53 @@ public sealed class DefaultSnapshotValueConverter : ISnapshotValueConverter
     private static SnapshotAngle ConvertAngle(MyAngle angle)
     {
         return new SnapshotAngle(
-            GetPrivateIntField(angle, "n"),
-            GetPrivateIntField(angle, "m"));
+            (int)AngleNumeratorField.GetValue(angle)!,
+            (int)AngleDenominatorField.GetValue(angle)!);
     }
 
-    private static int GetPrivateIntField(object instance, string fieldName)
+    private object ConvertDictionary(IDictionary<string, object?> dictionary, HashSet<object> activeContainers)
     {
-        var field = instance.GetType().GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic)!;
-
-        return (int)field.GetValue(instance)!;
-    }
-
-    private object ConvertDictionary(IDictionary<string, object?> dictionary)
-    {
-        var result = new Dictionary<string, object?>(StringComparer.Ordinal);
-        foreach (var pair in dictionary)
+        if (!activeContainers.Add(dictionary))
         {
-            result[pair.Key] = Convert(pair.Value);
+            throw new InvalidOperationException("Circular reference detected in snapshot dictionary.");
         }
 
-        return result;
+        try
+        {
+            var result = new Dictionary<string, object?>(StringComparer.Ordinal);
+            foreach (var pair in dictionary)
+            {
+                result[pair.Key] = ConvertCore(pair.Value, activeContainers);
+            }
+
+            return result;
+        }
+        finally
+        {
+            activeContainers.Remove(dictionary);
+        }
     }
 
-    private object?[] ConvertSequence(IEnumerable sequence)
+    private object?[] ConvertSequence(IEnumerable sequence, HashSet<object> activeContainers)
     {
-        var result = new List<object?>();
-        foreach (var item in sequence)
+        if (!activeContainers.Add(sequence))
         {
-            result.Add(Convert(item));
+            throw new InvalidOperationException("Circular reference detected in snapshot sequence.");
         }
 
-        return result.ToArray();
+        try
+        {
+            var result = new List<object?>();
+            foreach (var item in sequence)
+            {
+                result.Add(ConvertCore(item, activeContainers));
+            }
+
+            return result.ToArray();
+        }
+        finally
+        {
+            activeContainers.Remove(sequence);
+        }
     }
 }

@@ -48,6 +48,46 @@ public class SnapshotValueConverterTests
         Assert.Equal(new object?[] { 4, 5 }, convertedSequence);
     }
 
+    [Theory]
+    [InlineData(float.NaN)]
+    [InlineData(float.PositiveInfinity)]
+    [InlineData(float.NegativeInfinity)]
+    public void Convert_ThrowsForNonFiniteFloat(float value)
+    {
+        Assert.Throws<InvalidOperationException>(() => _converter.Convert(value));
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void Convert_ThrowsForNonFiniteDouble(double value)
+    {
+        Assert.Throws<InvalidOperationException>(() => _converter.Convert(value));
+    }
+
+    [Fact]
+    public void Convert_ThrowsForCircularReferenceButAllowsSharedReference()
+    {
+        var shared = new List<int> { 1, 2 };
+        var container = new Dictionary<string, object?>
+        {
+            ["a"] = shared,
+            ["b"] = shared
+        };
+        var converted = Assert.IsType<Dictionary<string, object?>>(_converter.Convert(container));
+        Assert.Equal(new object?[] { 1, 2 }, converted["a"]);
+        Assert.Equal(new object?[] { 1, 2 }, converted["b"]);
+
+        var cyclicList = new List<object?>();
+        cyclicList.Add(cyclicList);
+        Assert.Throws<InvalidOperationException>(() => _converter.Convert(cyclicList));
+
+        var cyclicDict = new Dictionary<string, object?>();
+        cyclicDict["self"] = cyclicDict;
+        Assert.Throws<InvalidOperationException>(() => _converter.Convert(cyclicDict));
+    }
+
     [Fact]
     public void Convert_ThrowsForUnsupportedType()
     {

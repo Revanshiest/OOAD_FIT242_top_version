@@ -40,6 +40,9 @@ public class GamePlacementServiceTests
         Assert.Equal(0, placement.GetShardGameCount(0));
         Assert.Equal(1, placement.GetShardGameCount(1));
         Assert.Throws<InvalidOperationException>(() => placement.CompleteMigration("g1"));
+        Assert.True(placement.Release("g1"));
+        Assert.False(placement.Release("g1"));
+        Assert.Equal(0, placement.GetShardGameCount(1));
     }
 
     [Fact]

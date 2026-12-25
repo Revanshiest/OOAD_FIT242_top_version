@@ -29,6 +29,8 @@ public sealed record StatePollResult(
 /// </summary>
 public sealed class EndpointService
 {
+    public const int DefaultMaxSeenMessages = 100_000;
+
     private readonly object _gate = new();
     private readonly SessionService _sessions;
     private readonly CommandSchemaRegistry _schemas;
@@ -37,7 +39,9 @@ public sealed class EndpointService
     private readonly RateLimiter? _rateLimiter;
     private readonly int _rateLimit;
     private readonly TimeSpan _rateWindow;
+    private readonly int _maxSeenMessages;
     private readonly HashSet<(string GameId, string SessionId, string MessageId)> _seenMessages = new();
+    private readonly Queue<(string GameId, string SessionId, string MessageId)> _seenOrder = new();
     private volatile bool _isAccepting = true;
 
     public EndpointService(
@@ -47,12 +51,17 @@ public sealed class EndpointService
         IMessageProducer queue,
         RateLimiter? rateLimiter = null,
         int rateLimit = 0,
-        TimeSpan? rateWindow = null)
+        TimeSpan? rateWindow = null,
+        int maxSeenMessages = DefaultMaxSeenMessages)
     {
         ArgumentNullException.ThrowIfNull(sessions);
         ArgumentNullException.ThrowIfNull(schemas);
         ArgumentNullException.ThrowIfNull(converter);
         ArgumentNullException.ThrowIfNull(queue);
+        if (maxSeenMessages <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxSeenMessages));
+        }
         if (rateLimiter is not null)
         {
             if (rateLimit <= 0)
@@ -73,6 +82,7 @@ public sealed class EndpointService
         _rateLimiter = rateLimiter;
         _rateLimit = rateLimit;
         _rateWindow = rateWindow ?? TimeSpan.FromMinutes(1);
+        _maxSeenMessages = maxSeenMessages;
     }
 
     public bool IsAccepting => _isAccepting;
@@ -114,9 +124,21 @@ public sealed class EndpointService
 
             EnqueueOrThrow(descriptor);
 
-            _seenMessages.Add(key);
+            RecordSeenMessage(key);
             return new PostMessageResult(envelope.MessageId, Duplicated: false);
         }
+    }
+
+    private void RecordSeenMessage((string GameId, string SessionId, string MessageId) key)
+    {
+        if (_seenMessages.Count >= _maxSeenMessages)
+        {
+            var oldest = _seenOrder.Dequeue();
+            _seenMessages.Remove(oldest);
+        }
+
+        _seenMessages.Add(key);
+        _seenOrder.Enqueue(key);
     }
 
     private static void EnsureEnvelopeFields(MessageEnvelope envelope)

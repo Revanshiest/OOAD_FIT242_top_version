@@ -186,6 +186,21 @@ public class ServerHttpAdapterTests
     }
 
     [Fact]
+    public void Handle_RejectsOversizedRequestBodyBeforeParsing()
+    {
+        var builder = new GameSnapshotBuilder(new HashSet<string> { "Pos" }, new DefaultSnapshotValueConverter());
+        var sessions = new SessionService(builder, TimeSpan.FromMinutes(1), () => DateTimeOffset.UtcNow);
+        var schemas = CommandSchemaRegistry.Build(typeof(MoveCommand).Assembly, new MetadataScanner(), new NamingConventions());
+        var service = new EndpointService(sessions, schemas, new CommandPayloadConverter(), new BoundedMessageQueue(10, 9));
+        var adapter = new ServerHttpAdapter(service, maxMessageBytes: 16);
+
+        var response = adapter.Handle(Request("POST", "/messages", new string('a', 17)));
+
+        Assert.Equal(413, response.StatusCode);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ServerHttpAdapter(service, maxMessageBytes: 0));
+    }
+
+    [Fact]
     public void Handle_ReturnsTooManyRequestsWhenRateLimited()
     {
         var adapter = CreateAdapter(out _, rateLimiter: new RateLimiter(() => DateTimeOffset.UtcNow), rateLimit: 1);

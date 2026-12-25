@@ -126,6 +126,15 @@ public sealed class GamePlacementService
         }
     }
 
+    public bool Release(string gameId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
+        lock (_gate)
+        {
+            return _placements.Remove(gameId);
+        }
+    }
+
     public int GetShardGameCount(int shardId)
     {
         if (shardId < 0 || shardId >= _shardCount)

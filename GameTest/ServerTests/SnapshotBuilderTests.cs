@@ -196,12 +196,60 @@ public class SnapshotBuilderTests
     }
 
     [Fact]
+    public void Capture_DisposesSequenceEnumeratorsWhenComparing()
+    {
+        var disposed = 0;
+        var converter = new DisposableSequenceConverter(() => disposed++);
+        var builder = new GameSnapshotBuilder(new HashSet<string> { "Items" }, converter);
+        var game = new GameContext("game-1");
+        var obj = new PropertyBagObject();
+        obj.setProperty("Items", new[] { 1, 2 });
+        game.AddObject(obj);
+
+        Assert.NotNull(builder.Capture(game));
+        Assert.Null(builder.Capture(game));
+        Assert.Equal(2, disposed);
+    }
+
+    [Fact]
     public void Builders_ThrowArgumentNullException_WhenDependenciesAreNull()
     {
         Assert.Throws<ArgumentNullException>(() => new GameSnapshotBuilder(null!, new DefaultSnapshotValueConverter()));
         Assert.Throws<ArgumentNullException>(() => new GameSnapshotBuilder(new HashSet<string>(), null!));
         Assert.Throws<ArgumentNullException>(() => new PropertyBagObject().setProperty(null!, new object()));
         Assert.Throws<ArgumentNullException>(() => CreateBuilder().Capture(null!));
+    }
+
+    private sealed class DisposableSequenceConverter(Action onDispose) : ISnapshotValueConverter
+    {
+        public object? Convert(object? value) => new DisposableSequence(onDispose);
+    }
+
+    private sealed class DisposableSequence(Action onDispose) : System.Collections.IEnumerable
+    {
+        public System.Collections.IEnumerator GetEnumerator() => new DisposableEnumerator(onDispose);
+    }
+
+    private sealed class DisposableEnumerator(Action onDispose) : System.Collections.IEnumerator, IDisposable
+    {
+        private bool _moved;
+
+        public object Current => 1;
+
+        public bool MoveNext()
+        {
+            if (_moved)
+            {
+                return false;
+            }
+
+            _moved = true;
+            return true;
+        }
+
+        public void Reset() => _moved = false;
+
+        public void Dispose() => onDispose();
     }
 
     private sealed class StubObject : IUObject

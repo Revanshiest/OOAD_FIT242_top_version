@@ -154,26 +154,33 @@ public sealed class GameSnapshotBuilder
     {
         var leftEnumerator = left.GetEnumerator();
         var rightEnumerator = right.GetEnumerator();
-
-        while (true)
+        try
         {
-            var hasLeft = leftEnumerator.MoveNext();
-            var hasRight = rightEnumerator.MoveNext();
-
-            if (hasLeft != hasRight)
+            while (true)
             {
-                return false;
-            }
+                var hasLeft = leftEnumerator.MoveNext();
+                var hasRight = rightEnumerator.MoveNext();
 
-            if (!hasLeft)
-            {
-                return true;
-            }
+                if (hasLeft != hasRight)
+                {
+                    return false;
+                }
 
-            if (!ValuesEqual(leftEnumerator.Current, rightEnumerator.Current))
-            {
-                return false;
+                if (!hasLeft)
+                {
+                    return true;
+                }
+
+                if (!ValuesEqual(leftEnumerator.Current, rightEnumerator.Current))
+                {
+                    return false;
+                }
             }
+        }
+        finally
+        {
+            (leftEnumerator as IDisposable)?.Dispose();
+            (rightEnumerator as IDisposable)?.Dispose();
         }
     }
 }

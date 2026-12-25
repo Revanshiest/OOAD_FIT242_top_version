@@ -25,10 +25,17 @@ public sealed class ServerHttpAdapter
 
     private readonly IReadOnlyList<IRouteHandler> _handlers;
     private readonly IReadOnlyList<(Type ExceptionType, Func<Exception, HttpResponseData> Handle)> _exceptionHandlers;
+    private readonly int _maxMessageBytes;
 
-    public ServerHttpAdapter(EndpointService service)
+    public ServerHttpAdapter(EndpointService service, int maxMessageBytes = 65536)
     {
         ArgumentNullException.ThrowIfNull(service);
+        if (maxMessageBytes <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxMessageBytes));
+        }
+
+        _maxMessageBytes = maxMessageBytes;
         _handlers =
         [
             new CreateGameHandler(service),
@@ -50,6 +57,14 @@ public sealed class ServerHttpAdapter
     public HttpResponseData Handle(HttpRequestData request)
     {
         ArgumentNullException.ThrowIfNull(request);
+
+        if (!string.IsNullOrEmpty(request.Body) &&
+            System.Text.Encoding.UTF8.GetByteCount(request.Body) > _maxMessageBytes)
+        {
+            return Respond(
+                HttpStatusCode.RequestEntityTooLarge,
+                new { error = $"Request body exceeds maximum size of {_maxMessageBytes} bytes." });
+        }
 
         try
         {
