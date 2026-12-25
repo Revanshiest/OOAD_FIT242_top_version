@@ -16,14 +16,19 @@ public sealed class GameScheduler
     private readonly int _commandsPerGamePerPass;
     private readonly Action<object?> _activateScope;
     private readonly GamePlacementService? _placement;
-    private readonly List<ExecutionFailure> _failures = [];
+    private readonly ICommandErrorSink _errorSink;
+    private readonly Action? _onCommandFinished;
+    private readonly Func<object?>? _getCurrentScope;
 
     public GameScheduler(
         SessionService sessions,
         GameCommandExecutor executor,
         int commandsPerGamePerPass,
         Action<object?> activateScope,
-        GamePlacementService? placement = null)
+        GamePlacementService? placement = null,
+        ICommandErrorSink? errorSink = null,
+        Action? onCommandFinished = null,
+        Func<object?>? getCurrentScope = null)
     {
         ArgumentNullException.ThrowIfNull(sessions);
         ArgumentNullException.ThrowIfNull(executor);
@@ -38,9 +43,12 @@ public sealed class GameScheduler
         _commandsPerGamePerPass = commandsPerGamePerPass;
         _activateScope = activateScope;
         _placement = placement;
+        _errorSink = errorSink ?? new BoundedCommandErrorLog();
+        _onCommandFinished = onCommandFinished;
+        _getCurrentScope = getCurrentScope;
     }
 
-    public IReadOnlyList<ExecutionFailure> Failures => _failures;
+    public IReadOnlyList<ExecutionFailure> Failures => _errorSink.Failures;
 
     public int RunPass()
     {
@@ -52,30 +60,52 @@ public sealed class GameScheduler
                 continue;
             }
 
+            object? previousScope = null;
+            var switchedScope = false;
             if (game.Scope is not null)
             {
+                if (_getCurrentScope is not null)
+                {
+                    previousScope = _getCurrentScope();
+                    switchedScope = true;
+                }
+
                 _activateScope(game.Scope);
             }
 
-            for (var i = 0; i < _commandsPerGamePerPass; i++)
+            try
             {
-                if (!game.TryDequeue(out var descriptor))
+                for (var i = 0; i < _commandsPerGamePerPass; i++)
                 {
-                    break;
+                    if (!game.TryDequeue(out var descriptor))
+                    {
+                        break;
+                    }
+
+                    attempted++;
+                    try
+                    {
+                        ProcessDescriptor(game, descriptor!);
+                    }
+                    catch (Exception ex)
+                    {
+                        _errorSink.Record(new ExecutionFailure(game.GameId, descriptor!.MessageId, ex.Message));
+                    }
+                    finally
+                    {
+                        _onCommandFinished?.Invoke();
+                    }
                 }
 
-                attempted++;
-                try
+                _sessions.CaptureGame(game);
+            }
+            finally
+            {
+                if (switchedScope)
                 {
-                    ProcessDescriptor(game, descriptor!);
-                }
-                catch (Exception ex)
-                {
-                    _failures.Add(new ExecutionFailure(game.GameId, descriptor!.MessageId, ex.Message));
+                    _activateScope(previousScope);
                 }
             }
-
-            _sessions.CaptureGame(game);
         }
 
         return attempted;

@@ -21,8 +21,10 @@ public sealed class BoundedMessageQueue : IMessageProducer, IMessageConsumer
     private readonly Queue<CommandDescriptor> _queue = new();
     private readonly int _capacity;
     private readonly int _softLimit;
+    private readonly bool _trackInFlight;
+    private int _activeCount;
 
-    public BoundedMessageQueue(int capacity, int softLimit)
+    public BoundedMessageQueue(int capacity, int softLimit, bool trackInFlight = false)
     {
         if (capacity <= 0)
         {
@@ -36,6 +38,7 @@ public sealed class BoundedMessageQueue : IMessageProducer, IMessageConsumer
 
         _capacity = capacity;
         _softLimit = softLimit;
+        _trackInFlight = trackInFlight;
     }
 
     public bool IsSoftLimitReached
@@ -44,7 +47,7 @@ public sealed class BoundedMessageQueue : IMessageProducer, IMessageConsumer
         {
             lock (_gate)
             {
-                return _queue.Count >= _softLimit;
+                return CurrentLoad >= _softLimit;
             }
         }
     }
@@ -60,18 +63,32 @@ public sealed class BoundedMessageQueue : IMessageProducer, IMessageConsumer
         }
     }
 
+    public int ActiveCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _activeCount;
+            }
+        }
+    }
+
+    private int CurrentLoad => _trackInFlight ? _activeCount : _queue.Count;
+
     public bool TryEnqueue(CommandDescriptor command)
     {
         ArgumentNullException.ThrowIfNull(command);
 
         lock (_gate)
         {
-            if (_queue.Count >= _capacity)
+            if (CurrentLoad >= _capacity)
             {
                 return false;
             }
 
             _queue.Enqueue(command);
+            _activeCount++;
             return true;
         }
     }
@@ -87,7 +104,25 @@ public sealed class BoundedMessageQueue : IMessageProducer, IMessageConsumer
             }
 
             command = _queue.Dequeue();
+            if (!_trackInFlight)
+            {
+                _activeCount--;
+            }
+
             return true;
+        }
+    }
+
+    public void Release()
+    {
+        lock (_gate)
+        {
+            if (_activeCount == 0)
+            {
+                throw new InvalidOperationException("No active commands to release.");
+            }
+
+            _activeCount--;
         }
     }
 }

@@ -9,11 +9,13 @@ public sealed class MessageRouter
     private readonly IMessageConsumer _input;
     private readonly Func<string, GameContext?> _gameLookup;
     private readonly int _messagesPerPass;
+    private readonly Action? _onDropped;
 
     public MessageRouter(
         IMessageConsumer input,
         Func<string, GameContext?> gameLookup,
-        int messagesPerPass)
+        int messagesPerPass,
+        Action? onDropped = null)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(gameLookup);
@@ -25,11 +27,14 @@ public sealed class MessageRouter
         _input = input;
         _gameLookup = gameLookup;
         _messagesPerPass = messagesPerPass;
+        _onDropped = onDropped;
     }
 
     public long RoutedCount { get; private set; }
 
     public long OrphanCount { get; private set; }
+
+    public long DroppedCount { get; private set; }
 
     public int RoutePending()
     {
@@ -45,14 +50,23 @@ public sealed class MessageRouter
             if (game is null)
             {
                 OrphanCount++;
+                NotifyDropped();
                 continue;
             }
 
-            game.Enqueue(descriptor);
+            if (!game.TryEnqueue(descriptor))
+            {
+                DroppedCount++;
+                NotifyDropped();
+                continue;
+            }
+
             RoutedCount++;
             routed++;
         }
 
         return routed;
     }
+
+    private void NotifyDropped() => _onDropped?.Invoke();
 }

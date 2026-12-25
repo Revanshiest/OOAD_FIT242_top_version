@@ -80,6 +80,19 @@ public class GameContextTests
     }
 
     [Fact]
+    public void GameContext_EnforcesOptionalLocalQueueLimit()
+    {
+        var game = new GameContext("game-1", maxQueueLength: 1);
+        var first = new CommandDescriptor("game-1", "session-1", "m1", "Move", new Dictionary<string, object?>());
+        var second = new CommandDescriptor("game-1", "session-1", "m2", "Move", new Dictionary<string, object?>());
+
+        Assert.True(game.TryEnqueue(first));
+        Assert.False(game.TryEnqueue(second));
+        Assert.Throws<InvalidOperationException>(() => game.Enqueue(second));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new GameContext("game-2", maxQueueLength: 0));
+    }
+
+    [Fact]
     public void GameContext_RejectsDescriptorForAnotherGame()
     {
         var game = new GameContext("game-1");

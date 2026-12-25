@@ -72,6 +72,6 @@ public sealed class ServerRuntime
 
     private bool IsDrained()
     {
-        return _input.Count == 0 && _sessions.GetGames().All(game => game.PendingCount == 0);
+        return _input.ActiveCount == 0 && _sessions.GetGames().All(game => game.PendingCount == 0);
     }
 }

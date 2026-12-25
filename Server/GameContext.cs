@@ -11,12 +11,19 @@ public sealed class GameContext
     private readonly Dictionary<string, IUObject> _items = new(StringComparer.Ordinal);
     private readonly HashSet<string> _issuedObjectIds = new(StringComparer.Ordinal);
     private readonly Queue<CommandDescriptor> _queue = new();
+    private readonly int _maxQueueLength;
 
-    public GameContext(string gameId, object? scope = null)
+    public GameContext(string gameId, object? scope = null, int maxQueueLength = int.MaxValue)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
+        if (maxQueueLength <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxQueueLength));
+        }
+
         GameId = gameId;
         Scope = scope;
+        _maxQueueLength = maxQueueLength;
     }
 
     public string GameId { get; }
@@ -56,6 +63,14 @@ public sealed class GameContext
 
     public void Enqueue(CommandDescriptor command)
     {
+        if (!TryEnqueue(command))
+        {
+            throw new InvalidOperationException($"Game '{GameId}' queue is full.");
+        }
+    }
+
+    public bool TryEnqueue(CommandDescriptor command)
+    {
         ArgumentNullException.ThrowIfNull(command);
         ArgumentException.ThrowIfNullOrWhiteSpace(command.SessionId);
         ArgumentException.ThrowIfNullOrWhiteSpace(command.MessageId);
@@ -69,7 +84,13 @@ public sealed class GameContext
                 nameof(command));
         }
 
+        if (_queue.Count >= _maxQueueLength)
+        {
+            return false;
+        }
+
         _queue.Enqueue(command);
+        return true;
     }
 
     public bool TryDequeue(out CommandDescriptor? command)

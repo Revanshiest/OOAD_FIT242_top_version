@@ -193,6 +193,53 @@ public class GameSchedulerTests
     }
 
     [Fact]
+    public void RunPass_UsesInjectedErrorSinkAndNotifiesCompletion()
+    {
+        var (sessions, game, shipId) = SetupGame("game-1", CreateBuilder());
+        game.Enqueue(Descriptor(game.GameId, "missing", "bad"));
+        game.Enqueue(Descriptor(game.GameId, shipId, "good"));
+        var errorLog = new BoundedCommandErrorLog(capacity: 4);
+        var completed = 0;
+        var scheduler = new GameScheduler(
+            sessions,
+            CreateExecutor(),
+            commandsPerGamePerPass: 2,
+            activateScope: _ => { },
+            errorSink: errorLog,
+            onCommandFinished: () => completed++);
+        sessions.CaptureGame(game);
+
+        var executed = scheduler.RunPass();
+
+        Assert.Equal(2, executed);
+        Assert.Equal(2, completed);
+        Assert.Single(errorLog.Failures);
+        Assert.Equal(errorLog.Failures, scheduler.Failures);
+        Assert.Equal("bad", errorLog.Failures[0].MessageId);
+    }
+
+    [Fact]
+    public void RunPass_RestoresPreviousScopeEvenWhenCommandFails()
+    {
+        var (sessions, game, _) = SetupGame("game-1", CreateBuilder());
+        game.Scope = "game-scope";
+        game.Enqueue(Descriptor(game.GameId, "missing", "bad"));
+        object? currentScope = "outer-scope";
+        var scheduler = new GameScheduler(
+            sessions,
+            CreateExecutor(),
+            commandsPerGamePerPass: 1,
+            activateScope: scope => currentScope = scope,
+            getCurrentScope: () => currentScope);
+        sessions.CaptureGame(game);
+
+        scheduler.RunPass();
+
+        Assert.Equal("outer-scope", currentScope);
+        Assert.Single(scheduler.Failures);
+    }
+
+    [Fact]
     public void Scheduler_RejectsInvalidArguments()
     {
         var builder = CreateBuilder();
