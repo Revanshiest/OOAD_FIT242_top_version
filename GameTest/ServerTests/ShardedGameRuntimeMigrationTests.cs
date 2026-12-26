@@ -299,6 +299,8 @@ public class ShardedGameRuntimeMigrationTests
             [],
             DateTimeOffset.UtcNow.UtcDateTime.Ticks,
             new GameResultState(null, 0, []),
+            [],
+            0,
             []);
 
         Assert.Throws<InvalidOperationException>(() => fixture.Runtime.ImportGame(invalid, 0));
@@ -324,6 +326,8 @@ public class ShardedGameRuntimeMigrationTests
             ],
             DateTimeOffset.UtcNow.UtcDateTime.Ticks,
             new GameResultState(null, 0, []),
+            [],
+            0,
             []);
 
         var ex = Assert.Throws<ServerEndpointException>(() => fixture.Runtime.ImportGame(overflow, 0));
@@ -449,5 +453,109 @@ public class ShardedGameRuntimeMigrationTests
         Assert.Throws<ArgumentNullException>(() => fixture.Runtime.ImportGame(null!, 1));
         Assert.Throws<ArgumentOutOfRangeException>(() => fixture.Runtime.ImportGame(state, 99));
         fixture.Runtime.ImportGame(state, 1);
+    }
+
+    [Fact]
+    public void ExportAndImportGame_TransfersClockScheduleAndCancelTargetsNewOwner()
+    {
+        using var fixture = CreateFixture(maxGamesPerShard: 10);
+        var created = fixture.Runtime.CreateGame();
+        var game = fixture.Sessions.FindGame(created.GameId)!;
+        var (shipId, _) = AddShip(game);
+        var joined = fixture.Runtime.JoinGame(created.GameId);
+        var scheduled = new MessageEnvelope(
+            "scheduled-1",
+            created.GameId,
+            "SpaceBattle_Lib_MoveCommand",
+            JsonDocument.Parse($$"""{ "targetId": "{{shipId}}" }""").RootElement.Clone(),
+            new CommandSchedule(DelayTicks: 100000));
+
+        fixture.Endpoint.PostMessage(joined.SessionId, joined.AccessToken, scheduled);
+        WaitUntil(() => fixture.Sessions.FindGame(created.GameId)!.Schedule.Count == 1);
+        WaitUntil(() => fixture.Sessions.FindGame(created.GameId)!.Tick >= 5);
+        var tickBefore = fixture.Sessions.FindGame(created.GameId)!.Tick;
+
+        var state = fixture.Runtime.ExportGame(created.GameId);
+
+        Assert.True(state.ClockTick >= tickBefore);
+        var scheduledState = Assert.Single(state.ScheduledCommands);
+        Assert.Equal(created.GameId, scheduledState.GameId);
+        Assert.Equal(joined.SessionId, scheduledState.SessionId);
+        Assert.Equal("scheduled-1", scheduledState.MessageId);
+        Assert.Equal("SpaceBattle_Lib_MoveCommand", scheduledState.CommandType);
+        Assert.True(scheduledState.DueTick > 100000);
+        Assert.Null(scheduledState.EveryTicks);
+        Assert.Null(scheduledState.RemainingRepeats);
+        Assert.True(scheduledState.Args.ContainsKey("targetId"));
+
+        fixture.Runtime.ImportGame(state, shardId: 1);
+
+        Assert.Equal(1, fixture.Placement.GetPlacement(created.GameId).ShardId);
+        var moved = fixture.Sessions.FindGame(created.GameId)!;
+        Assert.True(moved.Tick >= state.ClockTick);
+        var entry = Assert.Single(moved.Schedule.Snapshot());
+        Assert.Equal("scheduled-1", entry.MessageId);
+        Assert.Equal(joined.SessionId, entry.SessionId);
+        Assert.Equal("SpaceBattle_Lib_MoveCommand", entry.Command.CommandType);
+        Assert.Null(entry.Command.Schedule);
+        Assert.Equal(new Vector(0, 0), ((PropertyBagObject)moved.Items[shipId]).getProperty("Pos"));
+        Assert.Equal(1, fixture.Sessions.Results.GetCurrentVersion(created.GameId));
+
+        fixture.Endpoint.PostMessage(
+            joined.SessionId,
+            joined.AccessToken,
+            new MessageEnvelope("cancel-1", created.GameId, null, null, null, "scheduled-1"));
+        WaitUntil(() => fixture.Sessions.FindGame(created.GameId)!.Schedule.Count == 0);
+        Thread.Sleep(50);
+
+        Assert.Empty(fixture.Sessions.FindGame(created.GameId)!.Schedule.Snapshot());
+        Assert.Equal(new Vector(0, 0), ((PropertyBagObject)moved.Items[shipId]).getProperty("Pos"));
+        Assert.Equal(1, fixture.Sessions.Results.GetCurrentVersion(created.GameId));
+    }
+
+    [Fact]
+    public void ExportAndImportGame_TransfersPendingScheduledIntentAfterMarker()
+    {
+        using var fixture = CreateFixture(blockingCommand: true);
+        var created = fixture.Runtime.CreateGame();
+        var game = fixture.Sessions.FindGame(created.GameId)!;
+        var (shipId, _) = AddShip(game);
+        var joined = fixture.Runtime.JoinGame(created.GameId);
+        fixture.Endpoint.PostMessage(joined.SessionId, joined.AccessToken, Envelope(created.GameId, shipId, "m1"));
+        Assert.True(fixture.CommandStarted!.Wait(TimeSpan.FromSeconds(5)));
+
+        var exportTask = Task.Run(() => fixture.Runtime.ExportGame(created.GameId));
+        WaitUntil(() => fixture.Runtime.CommandQueue.Count == 1);
+        var schedule = new CommandSchedule(DelayTicks: 100000);
+        var pending = new CommandDescriptor(
+            created.GameId,
+            joined.SessionId,
+            "m2",
+            "SpaceBattle_Lib_MoveCommand",
+            new Dictionary<string, object?> { ["targetId"] = shipId },
+            schedule);
+        Assert.True(fixture.Runtime.CommandQueue.TryEnqueue(pending));
+        fixture.ReleaseCommand!.Set();
+
+        var state = exportTask.GetAwaiter().GetResult();
+
+        Assert.True(state.ClockTick >= 1);
+        Assert.Empty(state.ScheduledCommands);
+        var pendingState = Assert.Single(state.PendingCommands);
+        Assert.Equal("m2", pendingState.MessageId);
+        Assert.Equal(schedule, pendingState.Schedule);
+
+        fixture.Runtime.ImportGame(state, shardId: 2);
+        WaitUntil(() => fixture.Sessions.FindGame(created.GameId)!.Schedule.Count == 1);
+
+        var target = fixture.Sessions.FindGame(created.GameId)!;
+        var entry = Assert.Single(target.Schedule.Snapshot());
+        Assert.Equal("m2", entry.MessageId);
+        Assert.Equal(joined.SessionId, entry.SessionId);
+        Assert.Equal(new Vector(1, 0), ((PropertyBagObject)target.Items[shipId]).getProperty("Pos"));
+        Assert.Equal(2, fixture.Sessions.Results.GetCurrentVersion(created.GameId));
+
+        Thread.Sleep(50);
+        Assert.Equal(new Vector(1, 0), ((PropertyBagObject)target.Items[shipId]).getProperty("Pos"));
     }
 }

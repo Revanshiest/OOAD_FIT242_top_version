@@ -9,4 +9,8 @@ public sealed record CommandDescriptor(
     string SessionId,
     string MessageId,
     string CommandType,
-    IReadOnlyDictionary<string, object?> Args);
+    IReadOnlyDictionary<string, object?> Args,
+    CommandSchedule? Schedule = null)
+{
+    public const string CancelScheduleCommandType = "__cancel_schedule__";
+}

@@ -5,8 +5,10 @@ namespace SpaceBattle.Server;
 public sealed record MessageEnvelope(
     string MessageId,
     string GameId,
-    string CommandType,
-    JsonElement Args);
+    string? CommandType,
+    JsonElement? Args,
+    CommandSchedule? Schedule = null,
+    string? CancelMessageId = null);
 
 public sealed record PostMessageResult(string MessageId, bool Duplicated);
 
@@ -105,7 +107,8 @@ public sealed class EndpointService : IGameEndpoint
         EnsureAccepting();
 
         var session = _sessions.Validate(envelope.GameId, sessionId, accessToken);
-        var schema = RequireSchema(envelope);
+        var isCancellation = envelope.CancelMessageId is not null;
+        var schema = isCancellation ? null : RequireSchema(envelope);
 
         lock (_gate)
         {
@@ -117,13 +120,23 @@ public sealed class EndpointService : IGameEndpoint
 
             EnsureRateLimit(envelope, session);
 
-            var args = _converter.Convert(schema, envelope.Args);
-            var descriptor = new CommandDescriptor(
-                envelope.GameId,
-                session.SessionId,
-                envelope.MessageId,
-                envelope.CommandType,
-                args);
+            var descriptor = isCancellation
+                ? new CommandDescriptor(
+                    envelope.GameId,
+                    session.SessionId,
+                    envelope.MessageId,
+                    CommandDescriptor.CancelScheduleCommandType,
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["cancelMessageId"] = envelope.CancelMessageId!
+                    })
+                : new CommandDescriptor(
+                    envelope.GameId,
+                    session.SessionId,
+                    envelope.MessageId,
+                    envelope.CommandType!,
+                    _converter.Convert(schema!, envelope.Args!.Value),
+                    envelope.Schedule);
 
             EnqueueOrThrow(descriptor);
 
@@ -146,13 +159,118 @@ public sealed class EndpointService : IGameEndpoint
 
     private static void EnsureEnvelopeFields(MessageEnvelope envelope)
     {
-        if (string.IsNullOrWhiteSpace(envelope.MessageId) ||
-            string.IsNullOrWhiteSpace(envelope.GameId) ||
-            string.IsNullOrWhiteSpace(envelope.CommandType))
+        if (string.IsNullOrWhiteSpace(envelope.MessageId) || string.IsNullOrWhiteSpace(envelope.GameId))
         {
             throw new ServerEndpointException(
                 ServerEndpointErrorKind.BadRequest,
-                "MessageId, GameId and CommandType are required.");
+                "MessageId and GameId are required.");
+        }
+
+        if (envelope.CommandType is not null)
+        {
+            if (string.IsNullOrWhiteSpace(envelope.CommandType))
+            {
+                throw new ServerEndpointException(
+                    ServerEndpointErrorKind.BadRequest,
+                    "CommandType must be a non-empty string.");
+            }
+
+            if (envelope.CancelMessageId is not null)
+            {
+                throw new ServerEndpointException(
+                    ServerEndpointErrorKind.BadRequest,
+                    "Specify either CommandType or CancelMessageId, not both.");
+            }
+
+            if (envelope.Args is null)
+            {
+                throw new ServerEndpointException(
+                    ServerEndpointErrorKind.BadRequest,
+                    "Field 'args' is required.");
+            }
+
+            if (envelope.Schedule is not null)
+            {
+                EnsureValidSchedule(envelope.Schedule);
+            }
+
+            return;
+        }
+
+        if (envelope.CancelMessageId is null)
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.BadRequest,
+                "CommandType or CancelMessageId is required.");
+        }
+
+        if (string.IsNullOrWhiteSpace(envelope.CancelMessageId))
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.BadRequest,
+                "CancelMessageId must be a non-empty string.");
+        }
+
+        if (string.Equals(envelope.CancelMessageId, envelope.MessageId, StringComparison.Ordinal))
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.BadRequest,
+                "A cancellation message cannot cancel itself.");
+        }
+
+        if (envelope.Args is not null)
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.BadRequest,
+                "A cancellation message must not contain args.");
+        }
+
+        if (envelope.Schedule is not null)
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.BadRequest,
+                "A cancellation message must not contain schedule.");
+        }
+    }
+
+    private static void EnsureValidSchedule(CommandSchedule schedule)
+    {
+        if (schedule.DelayTicks < 0)
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.BadRequest,
+                "Schedule delayTicks must be non-negative.");
+        }
+
+        if (schedule.EveryTicks is { } every && every <= 0)
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.BadRequest,
+                "Schedule everyTicks must be positive.");
+        }
+
+        if (schedule.RepeatCount is { } repeats && repeats <= 0)
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.BadRequest,
+                "Schedule repeatCount must be positive.");
+        }
+
+        if (schedule.EveryTicks is null)
+        {
+            if (schedule.DelayTicks == 0)
+            {
+                throw new ServerEndpointException(
+                    ServerEndpointErrorKind.BadRequest,
+                    "Schedule requires delayTicks > 0 or everyTicks.");
+            }
+
+            if (schedule.RepeatCount is not null)
+            {
+                throw new ServerEndpointException(
+                    ServerEndpointErrorKind.BadRequest,
+                    "Schedule repeatCount requires everyTicks.");
+            }
         }
     }
 
@@ -168,7 +286,7 @@ public sealed class EndpointService : IGameEndpoint
 
     private CommandSchema RequireSchema(MessageEnvelope envelope)
     {
-        return _schemas.TryGet(envelope.CommandType, out var schema)
+        return _schemas.TryGet(envelope.CommandType!, out var schema)
             ? schema!
             : throw new ServerEndpointException(
                 ServerEndpointErrorKind.BadRequest,

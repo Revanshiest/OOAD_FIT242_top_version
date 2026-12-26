@@ -12,7 +12,7 @@ public sealed class GameScheduler
     public const string MigrationCommandType = "__migration__";
 
     private readonly SessionService _sessions;
-    private readonly GameCommandExecutor _executor;
+    private readonly GameIntentProcessor _intentProcessor;
     private readonly int _commandsPerGamePerPass;
     private readonly Action<object?> _activateScope;
     private readonly GamePlacementService? _placement;
@@ -41,7 +41,7 @@ public sealed class GameScheduler
         }
 
         _sessions = sessions;
-        _executor = executor;
+        _intentProcessor = new GameIntentProcessor(executor);
         _commandsPerGamePerPass = commandsPerGamePerPass;
         _activateScope = activateScope;
         _placement = placement;
@@ -64,7 +64,7 @@ public sealed class GameScheduler
         var attempted = 0;
         foreach (var game in games)
         {
-            if (game.PendingCount == 0)
+            if (game.PendingCount == 0 && game.Schedule.Count == 0)
             {
                 continue;
             }
@@ -84,6 +84,12 @@ public sealed class GameScheduler
 
             try
             {
+                var tick = game.AdvanceTick();
+                foreach (var dueCommand in game.Schedule.PromoteDue(tick))
+                {
+                    game.Enqueue(dueCommand);
+                }
+
                 var detached = false;
                 for (var i = 0; i < _commandsPerGamePerPass; i++)
                 {
@@ -151,7 +157,7 @@ public sealed class GameScheduler
             return;
         }
 
-        _executor.Execute(game, descriptor);
+        _intentProcessor.Process(game, descriptor);
     }
 
     // Migration marker without an injected handler keeps the legacy in-place completion path.

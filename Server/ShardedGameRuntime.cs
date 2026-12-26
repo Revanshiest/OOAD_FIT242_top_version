@@ -481,6 +481,7 @@ public sealed class ShardedGameRuntime : IGameLifecycle, IDisposable
             Invoke(() =>
             {
                 var game = _sessions.CreateGameContext(state.GameId);
+                game.RestoreTick(state.ClockTick);
                 foreach (var objectState in state.Objects)
                 {
                     var properties = new Dictionary<string, object?>(StringComparer.Ordinal);
@@ -492,6 +493,31 @@ public sealed class ShardedGameRuntime : IGameLifecycle, IDisposable
                     game.RestoreObject(objectState.ObjectId, PropertyBagObject.FromProperties(properties));
                 }
 
+                var scheduledCommands = new List<ScheduledGameCommand>(state.ScheduledCommands.Count);
+                foreach (var scheduled in state.ScheduledCommands)
+                {
+                    var args = new Dictionary<string, object?>(StringComparer.Ordinal);
+                    foreach (var pair in scheduled.Args)
+                    {
+                        args[pair.Key] = _stateCodec.Decode(pair.Value);
+                    }
+
+                    scheduledCommands.Add(new ScheduledGameCommand(
+                        scheduled.SessionId,
+                        scheduled.MessageId,
+                        scheduled.Sequence,
+                        scheduled.DueTick,
+                        new CommandDescriptor(
+                            state.GameId,
+                            scheduled.SessionId,
+                            scheduled.MessageId,
+                            scheduled.CommandType,
+                            args),
+                        scheduled.EveryTicks,
+                        scheduled.RemainingRepeats));
+                }
+
+                game.Schedule.Restore(scheduledCommands);
                 game.CurrentSnapshot = state.Results.Snapshot;
                 game.LastProgressAt = new DateTimeOffset(state.LastProgressUtcTicks, TimeSpan.Zero);
                 foreach (var pending in state.PendingCommands)
@@ -507,7 +533,8 @@ public sealed class ShardedGameRuntime : IGameLifecycle, IDisposable
                             pending.SessionId,
                             pending.MessageId,
                             pending.CommandType,
-                            args)))
+                            args,
+                            pending.Schedule)))
                     {
                         throw new ServerEndpointException(
                             ServerEndpointErrorKind.Overloaded,
@@ -636,6 +663,27 @@ public sealed class ShardedGameRuntime : IGameLifecycle, IDisposable
                 objects.Add(new GameObjectState(pair.Key, properties));
             }
 
+            var scheduled = new List<GameScheduledCommandState>(game.Schedule.Count);
+            foreach (var entry in game.Schedule.Snapshot())
+            {
+                var args = new Dictionary<string, GameStateValue>(StringComparer.Ordinal);
+                foreach (var pair in entry.Command.Args)
+                {
+                    args[pair.Key] = _stateCodec.Encode(pair.Value);
+                }
+
+                scheduled.Add(new GameScheduledCommandState(
+                    game.GameId,
+                    entry.SessionId,
+                    entry.MessageId,
+                    entry.Sequence,
+                    entry.DueTick,
+                    entry.Command.CommandType,
+                    args,
+                    entry.EveryTicks,
+                    entry.RemainingRepeats));
+            }
+
             var pendingDescriptors = new List<CommandDescriptor>();
             while (game.TryDequeue(out var pendingDescriptor))
             {
@@ -658,7 +706,8 @@ public sealed class ShardedGameRuntime : IGameLifecycle, IDisposable
                         descriptor.SessionId,
                         descriptor.MessageId,
                         descriptor.CommandType,
-                        args));
+                        args,
+                        descriptor.Schedule));
                 }
 
                 var sessions = _sessions.ExportSessions(game.GameId);
@@ -678,7 +727,9 @@ public sealed class ShardedGameRuntime : IGameLifecycle, IDisposable
                     pending,
                     game.LastProgressAt.UtcDateTime.Ticks,
                     results,
-                    sessions);
+                    sessions,
+                    game.Tick,
+                    scheduled);
             }
             catch
             {

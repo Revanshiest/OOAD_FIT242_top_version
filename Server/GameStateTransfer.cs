@@ -15,7 +15,19 @@ public sealed record GameCommandState(
     string SessionId,
     string MessageId,
     string CommandType,
-    IReadOnlyDictionary<string, GameStateValue> Args);
+    IReadOnlyDictionary<string, GameStateValue> Args,
+    CommandSchedule? Schedule = null);
+
+public sealed record GameScheduledCommandState(
+    string GameId,
+    string SessionId,
+    string MessageId,
+    long Sequence,
+    long DueTick,
+    string CommandType,
+    IReadOnlyDictionary<string, GameStateValue> Args,
+    long? EveryTicks,
+    int? RemainingRepeats);
 
 public sealed record GameSessionState(
     string GameId,
@@ -36,7 +48,9 @@ public sealed record GameStateSnapshot(
     IReadOnlyList<GameCommandState> PendingCommands,
     long LastProgressUtcTicks,
     GameResultState Results,
-    IReadOnlyList<GameSessionState> Sessions);
+    IReadOnlyList<GameSessionState> Sessions,
+    long ClockTick,
+    IReadOnlyList<GameScheduledCommandState> ScheduledCommands);
 
 public interface IGameStateCodec
 {

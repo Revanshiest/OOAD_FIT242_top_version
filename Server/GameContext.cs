@@ -40,7 +40,27 @@ public sealed class GameContext
 
     public object? Scope { get; set; }
 
-    public long EstimatedBytes => _estimatedBytes;
+    public long Tick { get; private set; }
+
+    public GameSchedule Schedule { get; } = new();
+
+    public long EstimatedBytes => _estimatedBytes + EstimateSchedule();
+
+    public long AdvanceTick()
+    {
+        Tick = checked(Tick + 1);
+        return Tick;
+    }
+
+    public void RestoreTick(long tick)
+    {
+        if (tick < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(tick));
+        }
+
+        Tick = tick;
+    }
 
     public DateTimeOffset LastProgressAt
     {
@@ -168,5 +188,21 @@ public sealed class GameContext
         return obj is PropertyBagObject bag
             ? 64 + _sizeEstimator.EstimateValue(bag.Properties)
             : _sizeEstimator.EstimateValue(obj);
+    }
+
+    private long EstimateSchedule()
+    {
+        if (_sizeEstimator is null)
+        {
+            return 0;
+        }
+
+        var total = 0L;
+        foreach (var entry in Schedule.Snapshot())
+        {
+            total += _sizeEstimator.EstimateScheduledCommand(entry);
+        }
+
+        return total;
     }
 }

@@ -149,18 +149,89 @@ public sealed class ServerHttpAdapter
                 throw BadRequest("Message body must be a JSON object.");
             }
 
-            if (!root.TryGetProperty("args", out var args))
+            var messageId = RequireString(root, "messageId");
+            var gameId = RequireString(root, "gameId");
+            string? commandType = null;
+            if (root.TryGetProperty("commandType", out _))
             {
-                throw BadRequest("Field 'args' is required.");
+                commandType = RequireString(root, "commandType");
             }
 
+            string? cancelMessageId = null;
+            if (root.TryGetProperty("cancelMessageId", out _))
+            {
+                cancelMessageId = RequireString(root, "cancelMessageId");
+            }
+
+            JsonElement? args = null;
+            if (root.TryGetProperty("args", out var argsElement))
+            {
+                args = argsElement.Clone();
+            }
+
+            var schedule = ParseSchedule(root);
             var envelope = new MessageEnvelope(
-                RequireString(root, "messageId"),
-                RequireString(root, "gameId"),
-                RequireString(root, "commandType"),
-                args.Clone());
+                messageId,
+                gameId,
+                commandType,
+                args,
+                schedule,
+                cancelMessageId);
 
             return Respond(HttpStatusCode.Accepted, service.PostMessage(sessionId, token, envelope));
+        }
+
+        private static CommandSchedule? ParseSchedule(JsonElement root)
+        {
+            if (!root.TryGetProperty("schedule", out var element))
+            {
+                return null;
+            }
+
+            if (element.ValueKind != JsonValueKind.Object)
+            {
+                throw BadRequest("Field 'schedule' must be an object.");
+            }
+
+            var delayTicks = 0L;
+            if (element.TryGetProperty("delayTicks", out var delayElement))
+            {
+                delayTicks = ReadInt64(delayElement, "delayTicks");
+            }
+
+            long? everyTicks = null;
+            if (element.TryGetProperty("everyTicks", out var everyElement))
+            {
+                everyTicks = ReadInt64(everyElement, "everyTicks");
+            }
+
+            int? repeatCount = null;
+            if (element.TryGetProperty("repeatCount", out var repeatElement))
+            {
+                repeatCount = ReadInt32(repeatElement, "repeatCount");
+            }
+
+            return new CommandSchedule(delayTicks, everyTicks, repeatCount);
+        }
+
+        private static long ReadInt64(JsonElement element, string name)
+        {
+            if (element.ValueKind != JsonValueKind.Number || !element.TryGetInt64(out var value))
+            {
+                throw BadRequest($"Field '{name}' must be an integer.");
+            }
+
+            return value;
+        }
+
+        private static int ReadInt32(JsonElement element, string name)
+        {
+            if (element.ValueKind != JsonValueKind.Number || !element.TryGetInt32(out var value))
+            {
+                throw BadRequest($"Field '{name}' must be a 32-bit integer.");
+            }
+
+            return value;
         }
     }
 

@@ -9,6 +9,8 @@ public interface IGameStateSizeEstimator
 
     long EstimateCommand(CommandDescriptor command);
 
+    long EstimateScheduledCommand(ScheduledGameCommand command);
+
     long EstimateSnapshot(GameSnapshot snapshot);
 
     long EstimateDiff(GameDiff diff);
@@ -44,7 +46,19 @@ public sealed class DefaultGameStateSizeEstimator : IGameStateSizeEstimator
             + EstimateValue(command.SessionId)
             + EstimateValue(command.MessageId)
             + EstimateValue(command.CommandType)
-            + EstimateDictionary(command.Args);
+            + EstimateDictionary(command.Args)
+            + (command.Schedule is null ? 0 : 48);
+    }
+
+    public long EstimateScheduledCommand(ScheduledGameCommand command)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        return 64
+            + EstimateValue(command.SessionId)
+            + EstimateValue(command.MessageId)
+            + EstimateCommand(command.Command)
+            + EstimateValue(command.EveryTicks)
+            + EstimateValue(command.RemainingRepeats);
     }
 
     public long EstimateSnapshot(GameSnapshot snapshot)
