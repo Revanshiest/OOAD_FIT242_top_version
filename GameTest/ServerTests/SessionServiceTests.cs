@@ -156,4 +156,33 @@ public class SessionServiceTests
         Assert.NotEqual(first.SessionId, second.SessionId);
         Assert.NotEqual(first.AccessToken, second.AccessToken);
     }
+
+    [Fact]
+    public void CaptureGame_PublishesSnapshotAndDiffToResultStoreAndRemoveClearsThem()
+    {
+        var builder = new GameSnapshotBuilder(new HashSet<string> { "Pos" }, new DefaultSnapshotValueConverter());
+        var service = new SessionService(builder, TimeSpan.FromMinutes(1), () => DateTimeOffset.UtcNow);
+        var game = service.CreateGameContext("game-1");
+        service.AddGame(game);
+        var ship = new PropertyBagObject();
+        ship.setProperty("Pos", new Vector(0, 0));
+        game.AddObject(ship);
+
+        var first = service.CaptureGame(game);
+        Assert.Equal(1, first.Version);
+        Assert.Equal(1, service.Results.GetCurrentVersion("game-1"));
+        var joined = service.CreateSession("game-1", first);
+        Assert.Same(first, service.GetSnapshot(service.Validate("game-1", joined.SessionId, joined.AccessToken)));
+
+        ship.setProperty("Pos", new Vector(1, 0));
+        var second = service.CaptureGame(game);
+        Assert.Equal(2, second.Version);
+        Assert.True(service.Results.TryGetSince("game-1", 1, 2, out var diffs));
+        Assert.Single(diffs!);
+
+        Assert.Throws<InvalidOperationException>(() => service.AddGame(game));
+        Assert.Throws<ServerEndpointException>(() => service.CreateSession("missing", first));
+        Assert.True(service.RemoveGame("game-1"));
+        Assert.Null(service.Results.GetSnapshot("game-1"));
+    }
 }

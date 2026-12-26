@@ -189,6 +189,7 @@ public class EndpointServiceTests
         var ship = new PropertyBagObject();
         ship.setProperty("Pos", new Vector(0, 0));
         var shipId = fixture.Game.AddObject(ship);
+        fixture.Sessions.CaptureGame(fixture.Game);
 
         var firstDiff = fixture.Service.GetState(
             fixture.GameId, fixture.Joined.SessionId, fixture.Joined.AccessToken, after: 1);
@@ -199,6 +200,7 @@ public class EndpointServiceTests
 
         var secondJoined = fixture.Service.JoinGame(fixture.GameId);
         ship.setProperty("Pos", new Vector(3, 0));
+        fixture.Sessions.CaptureGame(fixture.Game);
 
         var aDiff = fixture.Service.GetState(
             fixture.GameId, fixture.Joined.SessionId, fixture.Joined.AccessToken, after: 2);
@@ -243,5 +245,58 @@ public class EndpointServiceTests
             fixture.Joined.AccessToken);
 
         Assert.Equal(fixture.Joined.Snapshot.Version, snapshot.Version);
+    }
+
+    private sealed class FakeLifecycle(CreatedGame created, JoinedSession joined) : IGameLifecycle
+    {
+        public CreatedGame CreateGame() => created;
+
+        public JoinedSession JoinGame(string gameId) => joined;
+    }
+
+    [Fact]
+    public void GetSnapshotAndState_WithoutPublishedResult_ThrowNotFound()
+    {
+        var builder = new GameSnapshotBuilder(new HashSet<string>(), new DefaultSnapshotValueConverter());
+        var sessions = new SessionService(builder, TimeSpan.FromMinutes(1), () => DateTimeOffset.UtcNow);
+        var game = sessions.CreateGameContext("game-1");
+        sessions.AddGame(game);
+        var baseline = new GameSnapshot(0, new Dictionary<string, IReadOnlyDictionary<string, object?>>());
+        var joined = sessions.CreateSession("game-1", baseline);
+        var schemas = CommandSchemaRegistry.Build(typeof(MoveCommand).Assembly, new MetadataScanner(), new NamingConventions());
+        var service = new EndpointService(
+            sessions,
+            schemas,
+            new CommandPayloadConverter(),
+            new BoundedMessageQueue(10, 9));
+
+        var stateEx = Assert.Throws<ServerEndpointException>(() =>
+            service.GetState("game-1", joined.SessionId, joined.AccessToken, after: 0));
+        Assert.Equal(ServerEndpointErrorKind.NotFound, stateEx.Kind);
+        var snapshotEx = Assert.Throws<ServerEndpointException>(() =>
+            service.GetSnapshot("game-1", joined.SessionId, joined.AccessToken));
+        Assert.Equal(ServerEndpointErrorKind.NotFound, snapshotEx.Kind);
+        var session = sessions.Validate("game-1", joined.SessionId, joined.AccessToken);
+        Assert.Throws<ServerEndpointException>(() => sessions.GetSnapshot(session));
+    }
+
+    [Fact]
+    public void CreateAndJoin_AreDelegatedToInjectedLifecycle()
+    {
+        var builder = new GameSnapshotBuilder(new HashSet<string>(), new DefaultSnapshotValueConverter());
+        var sessions = new SessionService(builder, TimeSpan.FromMinutes(1), () => DateTimeOffset.UtcNow);
+        var schemas = CommandSchemaRegistry.Build(typeof(MoveCommand).Assembly, new MetadataScanner(), new NamingConventions());
+        var created = new CreatedGame("game-1", 0);
+        var joined = new JoinedSession("session-1", "token-1", new GameSnapshot(0, new Dictionary<string, IReadOnlyDictionary<string, object?>>()));
+        var lifecycle = new FakeLifecycle(created, joined);
+        var service = new EndpointService(
+            sessions,
+            schemas,
+            new CommandPayloadConverter(),
+            new BoundedMessageQueue(10, 9),
+            lifecycle: lifecycle);
+
+        Assert.Same(created, service.CreateGame());
+        Assert.Same(joined, service.JoinGame("game-1"));
     }
 }

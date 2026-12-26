@@ -19,6 +19,7 @@ public sealed class GameScheduler
     private readonly ICommandErrorSink _errorSink;
     private readonly Action? _onCommandFinished;
     private readonly Func<object?>? _getCurrentScope;
+    private readonly Func<CommandDescriptor, bool>? _onMigration;
 
     public GameScheduler(
         SessionService sessions,
@@ -28,7 +29,8 @@ public sealed class GameScheduler
         GamePlacementService? placement = null,
         ICommandErrorSink? errorSink = null,
         Action? onCommandFinished = null,
-        Func<object?>? getCurrentScope = null)
+        Func<object?>? getCurrentScope = null,
+        Func<CommandDescriptor, bool>? onMigration = null)
     {
         ArgumentNullException.ThrowIfNull(sessions);
         ArgumentNullException.ThrowIfNull(executor);
@@ -46,14 +48,21 @@ public sealed class GameScheduler
         _errorSink = errorSink ?? new BoundedCommandErrorLog();
         _onCommandFinished = onCommandFinished;
         _getCurrentScope = getCurrentScope;
+        _onMigration = onMigration;
     }
 
     public IReadOnlyList<ExecutionFailure> Failures => _errorSink.Failures;
 
     public int RunPass()
     {
+        return RunPass(_sessions.GetGames());
+    }
+
+    public int RunPass(IReadOnlyList<GameContext> games)
+    {
+        ArgumentNullException.ThrowIfNull(games);
         var attempted = 0;
-        foreach (var game in _sessions.GetGames())
+        foreach (var game in games)
         {
             if (game.PendingCount == 0)
             {
@@ -75,6 +84,7 @@ public sealed class GameScheduler
 
             try
             {
+                var detached = false;
                 for (var i = 0; i < _commandsPerGamePerPass; i++)
                 {
                     if (!game.TryDequeue(out var descriptor))
@@ -83,13 +93,32 @@ public sealed class GameScheduler
                     }
 
                     attempted++;
+                    if (descriptor!.CommandType == MigrationCommandType && _onMigration is not null)
+                    {
+                        try
+                        {
+                            _onMigration(descriptor);
+                        }
+                        catch (Exception ex)
+                        {
+                            _errorSink.Record(new ExecutionFailure(game.GameId, descriptor.MessageId, ex.Message));
+                        }
+                        finally
+                        {
+                            _onCommandFinished?.Invoke();
+                        }
+
+                        detached = true;
+                        break;
+                    }
+
                     try
                     {
-                        ProcessDescriptor(game, descriptor!);
+                        ProcessDescriptor(game, descriptor);
                     }
                     catch (Exception ex)
                     {
-                        _errorSink.Record(new ExecutionFailure(game.GameId, descriptor!.MessageId, ex.Message));
+                        _errorSink.Record(new ExecutionFailure(game.GameId, descriptor.MessageId, ex.Message));
                     }
                     finally
                     {
@@ -97,7 +126,10 @@ public sealed class GameScheduler
                     }
                 }
 
-                _sessions.CaptureGame(game);
+                if (!detached)
+                {
+                    _sessions.CaptureGame(game);
+                }
             }
             finally
             {
@@ -121,6 +153,8 @@ public sealed class GameScheduler
 
         _executor.Execute(game, descriptor);
     }
+
+    // Migration marker without an injected handler keeps the legacy in-place completion path.
 
     private void CompleteMigration(GameContext game)
     {

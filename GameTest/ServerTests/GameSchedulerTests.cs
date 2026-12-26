@@ -87,7 +87,8 @@ public class GameSchedulerTests
         Assert.Equal(new Vector(1, 0), shipA.getProperty("Pos"));
         Assert.Equal(new Vector(11, 0), shipB.getProperty("Pos"));
         Assert.Equal(2, gameA.CurrentSnapshot!.Version);
-        Assert.Equal(2, gameA.DiffLog.Count);
+        Assert.True(sessions.Results.TryGetSince(gameA.GameId, 0, 2, out var diffs));
+        Assert.Equal(2, diffs!.Count);
         Assert.Equal(1, gameA.PendingCount);
     }
 
@@ -237,6 +238,98 @@ public class GameSchedulerTests
 
         Assert.Equal("outer-scope", currentScope);
         Assert.Single(scheduler.Failures);
+    }
+
+    [Fact]
+    public void RunPass_WithExplicitGamesProcessesOnlyThatShard()
+    {
+        var builder = CreateBuilder();
+        var sessions = new SessionService(builder, TimeSpan.FromMinutes(1), () => DateTimeOffset.UtcNow);
+        var createdA = sessions.CreateGame();
+        var createdB = sessions.CreateGame();
+        var gameA = sessions.FindGame(createdA.GameId)!;
+        var gameB = sessions.FindGame(createdB.GameId)!;
+        var shipA = new PropertyBagObject();
+        shipA.setProperty("Pos", new Vector(0, 0));
+        var shipB = new PropertyBagObject();
+        shipB.setProperty("Pos", new Vector(0, 0));
+        var idA = gameA.AddObject(shipA);
+        var idB = gameB.AddObject(shipB);
+        gameA.Enqueue(Descriptor(gameA.GameId, idA, "a1"));
+        gameB.Enqueue(Descriptor(gameB.GameId, idB, "b1"));
+        var scheduler = new GameScheduler(sessions, CreateExecutor(), 1, _ => { });
+        sessions.CaptureGame(gameA);
+        sessions.CaptureGame(gameB);
+
+        var executed = scheduler.RunPass([gameA]);
+
+        Assert.Equal(1, executed);
+        Assert.Equal(new Vector(1, 0), shipA.getProperty("Pos"));
+        Assert.Equal(new Vector(0, 0), shipB.getProperty("Pos"));
+        Assert.Equal(0, gameA.PendingCount);
+        Assert.Equal(1, gameB.PendingCount);
+        Assert.Throws<ArgumentNullException>(() => scheduler.RunPass(null!));
+    }
+
+    [Fact]
+    public void RunPass_WithMigrationHandlerDetachesGameAndRecordsHandlerFailure()
+    {
+        var builder = CreateBuilder();
+        var sessions = new SessionService(builder, TimeSpan.FromMinutes(1), () => DateTimeOffset.UtcNow);
+        var created = sessions.CreateGame();
+        var game = sessions.FindGame(created.GameId)!;
+        var ship = new PropertyBagObject();
+        ship.setProperty("Pos", new Vector(0, 0));
+        var shipId = game.AddObject(ship);
+        game.Enqueue(new CommandDescriptor(
+            game.GameId,
+            "system",
+            "migration-1",
+            GameScheduler.MigrationCommandType,
+            new Dictionary<string, object?>()));
+        game.Enqueue(Descriptor(game.GameId, shipId, "after-marker"));
+        var migrations = 0;
+        var scheduler = new GameScheduler(
+            sessions,
+            CreateExecutor(),
+            10,
+            _ => { },
+            onMigration: _ =>
+            {
+                migrations++;
+                return true;
+            });
+        sessions.CaptureGame(game);
+
+        var attempted = scheduler.RunPass();
+
+        Assert.Equal(1, attempted);
+        Assert.Equal(1, migrations);
+        Assert.Equal(1, game.PendingCount);
+        Assert.Equal(1, game.CurrentSnapshot!.Version);
+        while (game.TryDequeue(out _))
+        {
+        }
+
+        var failing = new GameScheduler(
+            sessions,
+            CreateExecutor(),
+            10,
+            _ => { },
+            onMigration: _ => throw new InvalidOperationException("migration failed"));
+        var another = sessions.CreateGame();
+        var anotherGame = sessions.FindGame(another.GameId)!;
+        anotherGame.Enqueue(new CommandDescriptor(
+            anotherGame.GameId,
+            "system",
+            "migration-2",
+            GameScheduler.MigrationCommandType,
+            new Dictionary<string, object?>()));
+        sessions.CaptureGame(anotherGame);
+
+        Assert.Equal(1, failing.RunPass());
+        Assert.Single(failing.Failures);
+        Assert.Equal("migration-2", failing.Failures[0].MessageId);
     }
 
     [Fact]

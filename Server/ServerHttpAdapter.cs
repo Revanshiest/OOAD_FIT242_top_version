@@ -27,7 +27,7 @@ public sealed class ServerHttpAdapter
     private readonly IReadOnlyList<(Type ExceptionType, Func<Exception, HttpResponseData> Handle)> _exceptionHandlers;
     private readonly int _maxMessageBytes;
 
-    public ServerHttpAdapter(EndpointService service, int maxMessageBytes = 65536)
+    public ServerHttpAdapter(IGameEndpoint service, int maxMessageBytes = 65536)
     {
         ArgumentNullException.ThrowIfNull(service);
         if (maxMessageBytes <= 0)
@@ -104,7 +104,7 @@ public sealed class ServerHttpAdapter
             IReadOnlyDictionary<string, string> query);
     }
 
-    private sealed class CreateGameHandler(EndpointService service) : IRouteHandler
+    private sealed class CreateGameHandler(IGameEndpoint service) : IRouteHandler
     {
         public bool CanHandle(string method, string[] segments)
         {
@@ -117,7 +117,7 @@ public sealed class ServerHttpAdapter
         }
     }
 
-    private sealed class JoinGameHandler(EndpointService service) : IRouteHandler
+    private sealed class JoinGameHandler(IGameEndpoint service) : IRouteHandler
     {
         public bool CanHandle(string method, string[] segments)
         {
@@ -131,7 +131,7 @@ public sealed class ServerHttpAdapter
         }
     }
 
-    private sealed class PostMessageHandler(EndpointService service) : IRouteHandler
+    private sealed class PostMessageHandler(IGameEndpoint service) : IRouteHandler
     {
         public bool CanHandle(string method, string[] segments)
         {
@@ -164,7 +164,7 @@ public sealed class ServerHttpAdapter
         }
     }
 
-    private sealed class GetStateHandler(EndpointService service) : IRouteHandler
+    private sealed class GetStateHandler(IGameEndpoint service) : IRouteHandler
     {
         public bool CanHandle(string method, string[] segments)
         {

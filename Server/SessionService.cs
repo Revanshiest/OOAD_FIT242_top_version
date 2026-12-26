@@ -13,14 +13,12 @@ public sealed class SessionInfo
         string gameId,
         string sessionId,
         string accessToken,
-        GameContext game,
         DateTimeOffset lastSeen,
         long cursorVersion)
     {
         GameId = gameId;
         SessionId = sessionId;
         AccessToken = accessToken;
-        Game = game;
         LastSeen = lastSeen;
         CursorVersion = cursorVersion;
     }
@@ -28,8 +26,6 @@ public sealed class SessionInfo
     public string GameId { get; }
 
     public string SessionId { get; }
-
-    public GameContext Game { get; }
 
     public long CursorVersion { get; internal set; }
 
@@ -53,6 +49,8 @@ public sealed class SessionService
     private readonly int _diffRetention;
     private readonly Func<object?>? _scopeFactory;
     private readonly GamePlacementService? _placement;
+    private readonly IGameStateSizeEstimator _sizeEstimator;
+    private readonly GameResultStore _results;
 
     public SessionService(
         GameSnapshotBuilder snapshotBuilder,
@@ -60,7 +58,10 @@ public sealed class SessionService
         Func<DateTimeOffset> clock,
         int diffRetention = 1000,
         Func<object?>? scopeFactory = null,
-        GamePlacementService? placement = null)
+        GamePlacementService? placement = null,
+        GameResultStore? results = null,
+        IGameStateSizeEstimator? sizeEstimator = null,
+        long maxDiffBytesPerGame = 0)
     {
         ArgumentNullException.ThrowIfNull(snapshotBuilder);
         ArgumentNullException.ThrowIfNull(clock);
@@ -80,32 +81,58 @@ public sealed class SessionService
         _diffRetention = diffRetention;
         _scopeFactory = scopeFactory;
         _placement = placement;
+        _sizeEstimator = sizeEstimator ?? new DefaultGameStateSizeEstimator();
+        _results = results ?? new GameResultStore(_sizeEstimator, maxDiffBytesPerGame);
     }
+
+    public IGameStateSizeEstimator SizeEstimator => _sizeEstimator;
+
+    public GameResultStore Results => _results;
 
     public CreatedGame CreateGame()
     {
         var gameId = Guid.NewGuid().ToString("D");
         _placement?.Assign(gameId);
-        var game = new GameContext(gameId, _scopeFactory?.Invoke())
+        AddGame(CreateGameContext(gameId));
+        return new CreatedGame(gameId, 0);
+    }
+
+    public GameContext CreateGameContext(string gameId, int maxQueueLength = int.MaxValue)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
+        return new GameContext(gameId, _scopeFactory?.Invoke(), maxQueueLength, _sizeEstimator)
         {
             LastProgressAt = _clock()
         };
+    }
 
+    public void AddGame(GameContext game)
+    {
+        ArgumentNullException.ThrowIfNull(game);
         lock (_gate)
         {
-            _games.Add(gameId, game);
-        }
+            if (_games.ContainsKey(game.GameId))
+            {
+                throw new InvalidOperationException($"Game '{game.GameId}' already exists.");
+            }
 
-        return new CreatedGame(gameId, 0);
+            _games.Add(game.GameId, game);
+        }
     }
 
     public JoinedSession JoinGame(string gameId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
-
         var game = RequireGame(gameId);
-
         var snapshot = CaptureGame(game);
+        return CreateSession(gameId, snapshot);
+    }
+
+    public JoinedSession CreateSession(string gameId, GameSnapshot baseline)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
+        ArgumentNullException.ThrowIfNull(baseline);
+        _ = RequireGame(gameId);
         var sessionId = Guid.NewGuid().ToString("D");
         var accessToken = CreateAccessToken();
         var now = _clock();
@@ -114,10 +141,10 @@ public sealed class SessionService
         {
             _sessions.Add(
                 (gameId, sessionId),
-                new SessionInfo(gameId, sessionId, accessToken, game, now, snapshot.Version));
+                new SessionInfo(gameId, sessionId, accessToken, now, baseline.Version));
         }
 
-        return new JoinedSession(sessionId, accessToken, snapshot);
+        return new JoinedSession(sessionId, accessToken, baseline);
     }
 
     public SessionInfo Validate(string gameId, string sessionId, string accessToken)
@@ -138,7 +165,10 @@ public sealed class SessionService
     public GameSnapshot GetSnapshot(SessionInfo session)
     {
         ArgumentNullException.ThrowIfNull(session);
-        return CaptureGame(session.Game);
+        return _results.GetSnapshot(session.GameId)
+            ?? throw new ServerEndpointException(
+                ServerEndpointErrorKind.NotFound,
+                $"Snapshot for game '{session.GameId}' was not found.");
     }
 
     public GameSnapshot CaptureGame(GameContext game)
@@ -148,7 +178,7 @@ public sealed class SessionService
         var diff = _snapshotBuilder.Capture(game);
         if (diff is not null)
         {
-            game.DiffLog.Append(diff, _diffRetention);
+            _results.Publish(game.GameId, game.CurrentSnapshot!, diff, _diffRetention);
         }
 
         return game.CurrentSnapshot!;
@@ -180,6 +210,7 @@ public sealed class SessionService
             if (removed)
             {
                 _placement?.Release(gameId);
+                _results.Remove(gameId);
             }
 
             return removed;
@@ -197,8 +228,11 @@ public sealed class SessionService
     public void AcknowledgeVersion(SessionInfo session, long version)
     {
         ArgumentNullException.ThrowIfNull(session);
-        AdvanceCursor(session, version);
-        TrimDiffLog(session.Game);
+        lock (_gate)
+        {
+            AdvanceCursor(session, version);
+            TrimDiffLogLocked(session.GameId);
+        }
     }
 
     private GameContext RequireGame(string gameId)
@@ -249,21 +283,62 @@ public sealed class SessionService
         }
     }
 
-    private void TrimDiffLog(GameContext game)
+    public IReadOnlyList<GameSessionState> ExportSessions(string gameId)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
         lock (_gate)
         {
-            var cursors = _sessions.Values
-                .Where(session => string.Equals(session.GameId, game.GameId, StringComparison.Ordinal))
-                .Select(session => session.CursorVersion)
+            var keys = _sessions.Keys
+                .Where(key => string.Equals(key.GameId, gameId, StringComparison.Ordinal))
                 .ToList();
-            if (cursors.Count == 0)
+            var exported = new List<GameSessionState>(keys.Count);
+            foreach (var key in keys)
             {
-                return;
+                var session = _sessions[key];
+                _sessions.Remove(key);
+                exported.Add(new GameSessionState(
+                    session.GameId,
+                    session.SessionId,
+                    session.AccessToken,
+                    session.CursorVersion,
+                    session.LastSeen));
             }
 
-            game.DiffLog.TrimToWatermark(cursors.Min());
+            return exported;
         }
+    }
+
+    public void ImportSessions(IReadOnlyList<GameSessionState> sessions)
+    {
+        ArgumentNullException.ThrowIfNull(sessions);
+        lock (_gate)
+        {
+            foreach (var session in sessions)
+            {
+                _sessions.Add(
+                    (session.GameId, session.SessionId),
+                    new SessionInfo(
+                        session.GameId,
+                        session.SessionId,
+                        session.AccessToken,
+                        session.LastSeen,
+                        session.CursorVersion));
+            }
+        }
+    }
+
+    private void TrimDiffLogLocked(string gameId)
+    {
+        var cursors = _sessions.Values
+            .Where(session => string.Equals(session.GameId, gameId, StringComparison.Ordinal))
+            .Select(session => session.CursorVersion)
+            .ToList();
+        if (cursors.Count == 0)
+        {
+            return;
+        }
+
+        _results.TrimToWatermark(gameId, cursors.Min());
     }
 
     private static string CreateAccessToken()

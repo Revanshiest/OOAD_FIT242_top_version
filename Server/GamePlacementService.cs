@@ -24,6 +24,8 @@ public sealed class GamePlacementService
     private readonly int _shardCount;
     private readonly int _maxGamesPerShard;
 
+    public int ShardCount => _shardCount;
+
     public GamePlacementService(int shardCount, int maxGamesPerShard)
     {
         if (shardCount <= 0)
@@ -58,12 +60,54 @@ public sealed class GamePlacementService
         }
     }
 
+    public GamePlacement AssignAt(string gameId, int shardId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
+        if (shardId < 0 || shardId >= _shardCount)
+        {
+            throw new ArgumentOutOfRangeException(nameof(shardId));
+        }
+
+        lock (_gate)
+        {
+            if (_placements.ContainsKey(gameId))
+            {
+                throw new InvalidOperationException($"Game '{gameId}' is already placed.");
+            }
+
+            if (CountLocked(shardId) >= _maxGamesPerShard)
+            {
+                throw new InvalidOperationException($"Shard '{shardId}' is full.");
+            }
+
+            var placement = new GamePlacement(gameId, shardId, GamePlacementStatus.Active, null);
+            _placements.Add(gameId, placement);
+            return placement;
+        }
+    }
+
     public GamePlacement GetPlacement(string gameId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
         lock (_gate)
         {
             return GetPlacementLocked(gameId);
+        }
+    }
+
+    public bool TryGetShard(string gameId, out int shardId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
+        lock (_gate)
+        {
+            if (_placements.TryGetValue(gameId, out var placement))
+            {
+                shardId = placement.ShardId;
+                return true;
+            }
+
+            shardId = -1;
+            return false;
         }
     }
 

@@ -8,12 +8,21 @@ namespace SpaceBattle.Server;
 /// </summary>
 public sealed class GameContext
 {
+    private readonly object _queueGate = new();
     private readonly Dictionary<string, IUObject> _items = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _objectBytes = new(StringComparer.Ordinal);
     private readonly HashSet<string> _issuedObjectIds = new(StringComparer.Ordinal);
     private readonly Queue<CommandDescriptor> _queue = new();
     private readonly int _maxQueueLength;
+    private readonly IGameStateSizeEstimator? _sizeEstimator;
+    private long _lastProgressAtUtcTicks;
+    private long _estimatedBytes;
 
-    public GameContext(string gameId, object? scope = null, int maxQueueLength = int.MaxValue)
+    public GameContext(
+        string gameId,
+        object? scope = null,
+        int maxQueueLength = int.MaxValue,
+        IGameStateSizeEstimator? sizeEstimator = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
         if (maxQueueLength <= 0)
@@ -24,21 +33,35 @@ public sealed class GameContext
         GameId = gameId;
         Scope = scope;
         _maxQueueLength = maxQueueLength;
+        _sizeEstimator = sizeEstimator;
     }
 
     public string GameId { get; }
 
     public object? Scope { get; set; }
 
-    public GameDiffLog DiffLog { get; } = new();
+    public long EstimatedBytes => _estimatedBytes;
 
-    public DateTimeOffset LastProgressAt { get; internal set; }
+    public DateTimeOffset LastProgressAt
+    {
+        get => new(Volatile.Read(ref _lastProgressAtUtcTicks), TimeSpan.Zero);
+        internal set => Volatile.Write(ref _lastProgressAtUtcTicks, value.UtcDateTime.Ticks);
+    }
 
     public IReadOnlyDictionary<string, IUObject> Items => _items;
 
     public GameSnapshot? CurrentSnapshot { get; internal set; }
 
-    public int PendingCount => _queue.Count;
+    public int PendingCount
+    {
+        get
+        {
+            lock (_queueGate)
+            {
+                return _queue.Count;
+            }
+        }
+    }
 
     public string AddObject(IUObject obj)
     {
@@ -52,13 +75,35 @@ public sealed class GameContext
         while (!_issuedObjectIds.Add(objectId));
 
         _items.Add(objectId, obj);
+        var bytes = EstimateObject(obj);
+        _objectBytes.Add(objectId, bytes);
+        _estimatedBytes += bytes;
         return objectId;
+    }
+
+    public void RestoreObject(string objectId, IUObject obj)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(objectId);
+        ArgumentNullException.ThrowIfNull(obj);
+        _issuedObjectIds.Add(objectId);
+        _items.Add(objectId, obj);
+        var bytes = EstimateObject(obj);
+        _objectBytes.Add(objectId, bytes);
+        _estimatedBytes += bytes;
     }
 
     public bool RemoveObject(string objectId)
     {
         ArgumentNullException.ThrowIfNull(objectId);
-        return _items.Remove(objectId);
+        if (!_items.Remove(objectId))
+        {
+            return false;
+        }
+
+        var bytes = _objectBytes[objectId];
+        _objectBytes.Remove(objectId);
+        _estimatedBytes -= bytes;
+        return true;
     }
 
     public void Enqueue(CommandDescriptor command)
@@ -84,24 +129,44 @@ public sealed class GameContext
                 nameof(command));
         }
 
-        if (_queue.Count >= _maxQueueLength)
+        lock (_queueGate)
         {
-            return false;
-        }
+            if (_queue.Count >= _maxQueueLength)
+            {
+                return false;
+            }
 
-        _queue.Enqueue(command);
-        return true;
+            _queue.Enqueue(command);
+            _estimatedBytes += _sizeEstimator?.EstimateCommand(command) ?? 0;
+            return true;
+        }
     }
 
     public bool TryDequeue(out CommandDescriptor? command)
     {
-        if (_queue.Count == 0)
+        lock (_queueGate)
         {
-            command = null;
-            return false;
+            if (_queue.Count == 0)
+            {
+                command = null;
+                return false;
+            }
+
+            command = _queue.Dequeue();
+            _estimatedBytes -= _sizeEstimator?.EstimateCommand(command) ?? 0;
+            return true;
+        }
+    }
+
+    private long EstimateObject(IUObject obj)
+    {
+        if (_sizeEstimator is null)
+        {
+            return 0;
         }
 
-        command = _queue.Dequeue();
-        return true;
+        return obj is PropertyBagObject bag
+            ? 64 + _sizeEstimator.EstimateValue(bag.Properties)
+            : _sizeEstimator.EstimateValue(obj);
     }
 }

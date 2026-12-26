@@ -10,6 +10,21 @@ public sealed class PropertyBagObject : IUObject
 {
     private readonly Dictionary<string, object?> _properties = new(StringComparer.Ordinal);
 
+    public IReadOnlyDictionary<string, object?> Properties =>
+        new Dictionary<string, object?>(_properties, StringComparer.Ordinal);
+
+    public static PropertyBagObject FromProperties(IReadOnlyDictionary<string, object?> properties)
+    {
+        ArgumentNullException.ThrowIfNull(properties);
+        var obj = new PropertyBagObject();
+        foreach (var pair in properties)
+        {
+            obj.setProperty(pair.Key, pair.Value!);
+        }
+
+        return obj;
+    }
+
     public void setProperty(string key, object value)
     {
         ArgumentNullException.ThrowIfNull(key);

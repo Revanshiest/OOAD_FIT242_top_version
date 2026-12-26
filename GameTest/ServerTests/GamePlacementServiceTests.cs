@@ -63,6 +63,31 @@ public class GamePlacementServiceTests
     }
 
     [Fact]
+    public void AssignAt_PlacesOnRequestedShardAndValidatesCapacityAndArguments()
+    {
+        var placement = new GamePlacementService(shardCount: 2, maxGamesPerShard: 1);
+
+        Assert.Throws<ArgumentException>(() => placement.AssignAt(" ", 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => placement.AssignAt("g1", -1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => placement.AssignAt("g1", 2));
+        Assert.Equal(1, placement.AssignAt("g1", 1).ShardId);
+        Assert.Throws<InvalidOperationException>(() => placement.AssignAt("g1", 0));
+        Assert.Throws<InvalidOperationException>(() => placement.AssignAt("g2", 1));
+    }
+
+    [Fact]
+    public void TryGetShard_ReturnsShardForPlacedGameAndRejectsInvalidInput()
+    {
+        var placement = new GamePlacementService(shardCount: 2, maxGamesPerShard: 10);
+        placement.Assign("g1");
+
+        Assert.True(placement.TryGetShard("g1", out var shardId));
+        Assert.Equal(0, shardId);
+        Assert.False(placement.TryGetShard("missing", out _));
+        Assert.Throws<ArgumentException>(() => placement.TryGetShard(" ", out _));
+    }
+
+    [Fact]
     public void WorkerPoolSizer_ScalesBySoftThresholdAndClamps()
     {
         Assert.Equal(1, WorkerPoolSizer.DesiredWorkers(queued: 0, capacityPerWorker: 1000, minWorkers: 1, maxWorkers: 8));

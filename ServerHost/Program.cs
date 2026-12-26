@@ -5,18 +5,32 @@ using SpaceBattle.Server.Host;
 var builder = WebApplication.CreateBuilder(args);
 
 var options = builder.Configuration.GetSection("Server").Get<ServerOptions>() ?? ServerOptions.Default;
-var hostApp = new ServerHostApp(options);
+var clusterConfig = builder.Configuration.GetSection("Cluster").Get<ClusterConfig>() ?? new ClusterConfig();
+IHttpHostApp hostApp;
+if (string.Equals(clusterConfig.Mode, "Node", StringComparison.OrdinalIgnoreCase))
+{
+    hostApp = new NodeHostApp(options, clusterConfig.NodeId);
+}
+else if (string.Equals(clusterConfig.Mode, "Gateway", StringComparison.OrdinalIgnoreCase))
+{
+    hostApp = new GatewayHostApp(clusterConfig, options);
+}
+else
+{
+    hostApp = new ServerHostApp(options);
+}
 
-builder.Services.AddSingleton(hostApp);
+builder.Services.AddSingleton<IHttpHostApp>(hostApp);
 builder.WebHost.ConfigureKestrel(kestrel =>
 {
-    kestrel.Limits.MaxRequestBodySize = options.Limits.MaxMessageBytes;
+    kestrel.Limits.MaxRequestBodySize = Math.Max(options.Limits.MaxMessageBytes, 16 * 1024 * 1024);
 });
 
 var app = builder.Build();
 hostApp.Start();
 
 app.Lifetime.ApplicationStopping.Register(() => hostApp.Stop());
+app.Lifetime.ApplicationStopped.Register(hostApp.Dispose);
 
 app.MapFallback(async context =>
 {

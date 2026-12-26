@@ -16,5 +16,8 @@ public class ServerOptionsTests
         Assert.Equal(1000, options.DiffLog.RetainedVersions);
         Assert.Equal(30, options.Sessions.IdleTimeoutSeconds);
         Assert.Equal(65536, options.Limits.MaxMessageBytes);
+        Assert.Equal(2, options.Shards.ShardCount);
+        Assert.Equal(1000, options.Shards.MaxGamesPerShard);
+        Assert.Equal(10, options.Shards.MaintenanceIntervalSeconds);
     }
 }

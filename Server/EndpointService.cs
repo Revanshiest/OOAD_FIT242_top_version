@@ -27,7 +27,7 @@ public sealed record StatePollResult(
 /// Transport-neutral write path: validates session and schema, deduplicates
 /// client intents and offers descriptors to the bounded worker queue.
 /// </summary>
-public sealed class EndpointService
+public sealed class EndpointService : IGameEndpoint
 {
     public const int DefaultMaxSeenMessages = 100_000;
 
@@ -40,6 +40,7 @@ public sealed class EndpointService
     private readonly int _rateLimit;
     private readonly TimeSpan _rateWindow;
     private readonly int _maxSeenMessages;
+    private readonly IGameLifecycle _lifecycle;
     private readonly HashSet<(string GameId, string SessionId, string MessageId)> _seenMessages = new();
     private readonly Queue<(string GameId, string SessionId, string MessageId)> _seenOrder = new();
     private volatile bool _isAccepting = true;
@@ -52,7 +53,8 @@ public sealed class EndpointService
         RateLimiter? rateLimiter = null,
         int rateLimit = 0,
         TimeSpan? rateWindow = null,
-        int maxSeenMessages = DefaultMaxSeenMessages)
+        int maxSeenMessages = DefaultMaxSeenMessages,
+        IGameLifecycle? lifecycle = null)
     {
         ArgumentNullException.ThrowIfNull(sessions);
         ArgumentNullException.ThrowIfNull(schemas);
@@ -83,6 +85,7 @@ public sealed class EndpointService
         _rateLimit = rateLimit;
         _rateWindow = rateWindow ?? TimeSpan.FromMinutes(1);
         _maxSeenMessages = maxSeenMessages;
+        _lifecycle = lifecycle ?? new SessionGameLifecycle(sessions);
     }
 
     public bool IsAccepting => _isAccepting;
@@ -91,9 +94,9 @@ public sealed class EndpointService
 
     public void ResumeAccepting() => _isAccepting = true;
 
-    public CreatedGame CreateGame() => _sessions.CreateGame();
+    public CreatedGame CreateGame() => _lifecycle.CreateGame();
 
-    public JoinedSession JoinGame(string gameId) => _sessions.JoinGame(gameId);
+    public JoinedSession JoinGame(string gameId) => _lifecycle.JoinGame(gameId);
 
     public PostMessageResult PostMessage(string sessionId, string accessToken, MessageEnvelope envelope)
     {
@@ -196,7 +199,7 @@ public sealed class EndpointService
     public GameSnapshot GetSnapshot(string gameId, string sessionId, string accessToken)
     {
         var session = _sessions.Validate(gameId, sessionId, accessToken);
-        return _sessions.GetSnapshot(session);
+        return RequireSnapshot(session.GameId);
     }
 
     public StatePollResult GetState(string gameId, string sessionId, string accessToken, long after)
@@ -209,7 +212,7 @@ public sealed class EndpointService
         }
 
         var session = _sessions.Validate(gameId, sessionId, accessToken);
-        var snapshot = _sessions.GetSnapshot(session);
+        var snapshot = RequireSnapshot(session.GameId);
         var currentVersion = snapshot.Version;
 
         if (after > currentVersion)
@@ -225,7 +228,7 @@ public sealed class EndpointService
             return new StatePollResult(StatePollKind.NotModified, currentVersion, [], null);
         }
 
-        if (session.Game.DiffLog.TryGetSince(after, currentVersion, out var diffs))
+        if (_sessions.Results.TryGetSince(session.GameId, after, currentVersion, out var diffs))
         {
             _sessions.AcknowledgeVersion(session, currentVersion);
             return new StatePollResult(StatePollKind.Diff, currentVersion, diffs!, null);
@@ -233,5 +236,13 @@ public sealed class EndpointService
 
         _sessions.AcknowledgeVersion(session, currentVersion);
         return new StatePollResult(StatePollKind.Snapshot, currentVersion, [], snapshot);
+    }
+
+    private GameSnapshot RequireSnapshot(string gameId)
+    {
+        return _sessions.Results.GetSnapshot(gameId)
+            ?? throw new ServerEndpointException(
+                ServerEndpointErrorKind.NotFound,
+                $"Snapshot for game '{gameId}' was not found.");
     }
 }

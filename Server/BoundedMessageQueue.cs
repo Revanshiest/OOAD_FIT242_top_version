@@ -22,9 +22,15 @@ public sealed class BoundedMessageQueue : IMessageProducer, IMessageConsumer
     private readonly int _capacity;
     private readonly int _softLimit;
     private readonly bool _trackInFlight;
+    private readonly IGameStateSizeEstimator? _estimator;
     private int _activeCount;
+    private long _estimatedBytes;
 
-    public BoundedMessageQueue(int capacity, int softLimit, bool trackInFlight = false)
+    public BoundedMessageQueue(
+        int capacity,
+        int softLimit,
+        bool trackInFlight = false,
+        IGameStateSizeEstimator? estimator = null)
     {
         if (capacity <= 0)
         {
@@ -39,6 +45,18 @@ public sealed class BoundedMessageQueue : IMessageProducer, IMessageConsumer
         _capacity = capacity;
         _softLimit = softLimit;
         _trackInFlight = trackInFlight;
+        _estimator = estimator;
+    }
+
+    public long EstimatedBytes
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _estimatedBytes;
+            }
+        }
     }
 
     public bool IsSoftLimitReached
@@ -89,6 +107,7 @@ public sealed class BoundedMessageQueue : IMessageProducer, IMessageConsumer
 
             _queue.Enqueue(command);
             _activeCount++;
+            _estimatedBytes += _estimator?.EstimateCommand(command) ?? 0;
             return true;
         }
     }
@@ -104,6 +123,7 @@ public sealed class BoundedMessageQueue : IMessageProducer, IMessageConsumer
             }
 
             command = _queue.Dequeue();
+            _estimatedBytes -= _estimator?.EstimateCommand(command) ?? 0;
             if (!_trackInFlight)
             {
                 _activeCount--;
