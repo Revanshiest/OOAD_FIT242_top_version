@@ -241,7 +241,9 @@ public static class InternalErrors
             {
                 ServerEndpointErrorKind.BadRequest => 400,
                 ServerEndpointErrorKind.Unauthorized => 401,
+                ServerEndpointErrorKind.Forbidden => 403,
                 ServerEndpointErrorKind.NotFound => 404,
+                ServerEndpointErrorKind.Conflict => 409,
                 ServerEndpointErrorKind.RateLimited => 429,
                 ServerEndpointErrorKind.Overloaded => 503,
                 _ => 500

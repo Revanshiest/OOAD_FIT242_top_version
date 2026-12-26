@@ -12,6 +12,8 @@ public sealed record SessionOptions(int IdleTimeoutSeconds = 30);
 
 public sealed record LimitsOptions(int MaxMessageBytes = 65536);
 
+public sealed record RoomOptions(int IdleTimeoutSeconds = 1800);
+
 public sealed record ShardOptions(
     int ShardCount = 2,
     int MaxGamesPerShard = 1000,
@@ -36,6 +38,8 @@ public sealed class ServerOptions
     public SessionOptions Sessions { get; init; } = new();
 
     public LimitsOptions Limits { get; init; } = new();
+
+    public RoomOptions Rooms { get; init; } = new();
 
     public ShardOptions Shards { get; init; } = new();
 }

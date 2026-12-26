@@ -205,7 +205,9 @@ public sealed class HttpClusterTransport : IClusterNodeTransport, IDisposable
         {
             HttpStatusCode.BadRequest => new ServerEndpointException(ServerEndpointErrorKind.BadRequest, message),
             HttpStatusCode.Unauthorized => new ServerEndpointException(ServerEndpointErrorKind.Unauthorized, message),
+            HttpStatusCode.Forbidden => new ServerEndpointException(ServerEndpointErrorKind.Forbidden, message),
             HttpStatusCode.NotFound => new ServerEndpointException(ServerEndpointErrorKind.NotFound, message),
+            HttpStatusCode.Conflict => new ServerEndpointException(ServerEndpointErrorKind.Conflict, message),
             HttpStatusCode.TooManyRequests => new ServerEndpointException(ServerEndpointErrorKind.RateLimited, message),
             HttpStatusCode.ServiceUnavailable => new ServerEndpointException(ServerEndpointErrorKind.Overloaded, message),
             _ => new InvalidOperationException($"Node request failed with {(int)statusCode}: {message}")

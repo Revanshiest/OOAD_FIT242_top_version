@@ -19,5 +19,6 @@ public class ServerOptionsTests
         Assert.Equal(2, options.Shards.ShardCount);
         Assert.Equal(1000, options.Shards.MaxGamesPerShard);
         Assert.Equal(10, options.Shards.MaintenanceIntervalSeconds);
+        Assert.Equal(1800, options.Rooms.IdleTimeoutSeconds);
     }
 }

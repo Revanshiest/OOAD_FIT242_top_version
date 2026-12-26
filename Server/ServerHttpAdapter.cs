@@ -27,7 +27,11 @@ public sealed class ServerHttpAdapter
     private readonly IReadOnlyList<(Type ExceptionType, Func<Exception, HttpResponseData> Handle)> _exceptionHandlers;
     private readonly int _maxMessageBytes;
 
-    public ServerHttpAdapter(IGameEndpoint service, int maxMessageBytes = 65536)
+    public ServerHttpAdapter(
+        IGameEndpoint service,
+        int maxMessageBytes = 65536,
+        IGameJoinPolicy? joinPolicy = null,
+        IRoomEndpoint? rooms = null)
     {
         ArgumentNullException.ThrowIfNull(service);
         if (maxMessageBytes <= 0)
@@ -36,13 +40,45 @@ public sealed class ServerHttpAdapter
         }
 
         _maxMessageBytes = maxMessageBytes;
-        _handlers =
-        [
+        var handlers = new List<IRouteHandler>
+        {
             new CreateGameHandler(service),
-            new JoinGameHandler(service),
+            new JoinGameHandler(service, joinPolicy),
             new PostMessageHandler(service),
             new GetStateHandler(service)
-        ];
+        };
+        if (rooms is not null)
+        {
+            handlers.Add(new CreateRoomHandler(rooms));
+            handlers.Add(new JoinRoomHandler(rooms));
+            handlers.Add(new GetRoomHandler(rooms));
+            handlers.Add(new UpdateRoomConfigurationHandler(rooms));
+            handlers.Add(new RoomActionHandler(
+                rooms,
+                "confirm",
+                (roomService, roomId, participantId, token) =>
+                    Respond(HttpStatusCode.OK, roomService.ConfirmParticipant(roomId, participantId, token))));
+            handlers.Add(new RoomActionHandler(
+                rooms,
+                "start",
+                (roomService, roomId, participantId, token) =>
+                    Respond(HttpStatusCode.OK, roomService.StartRoom(roomId, participantId, token))));
+            handlers.Add(new RoomActionHandler(
+                rooms,
+                "game-session",
+                (roomService, roomId, participantId, token) =>
+                    Respond(HttpStatusCode.OK, roomService.CreateGameSession(roomId, participantId, token))));
+            handlers.Add(new RoomActionHandler(
+                rooms,
+                "leave",
+                (roomService, roomId, participantId, token) =>
+                {
+                    roomService.LeaveRoom(roomId, participantId, token);
+                    return new HttpResponseData(204, "");
+                }));
+        }
+
+        _handlers = handlers;
         _exceptionHandlers =
         [
             (typeof(JsonException), ex => Respond(
@@ -117,7 +153,7 @@ public sealed class ServerHttpAdapter
         }
     }
 
-    private sealed class JoinGameHandler(IGameEndpoint service) : IRouteHandler
+    private sealed class JoinGameHandler(IGameEndpoint service, IGameJoinPolicy? joinPolicy) : IRouteHandler
     {
         public bool CanHandle(string method, string[] segments)
         {
@@ -127,7 +163,15 @@ public sealed class ServerHttpAdapter
 
         public HttpResponseData Handle(HttpRequestData request, string[] segments, IReadOnlyDictionary<string, string> query)
         {
-            return Respond(HttpStatusCode.OK, service.JoinGame(segments[1]));
+            var gameId = segments[1];
+            if (joinPolicy is not null && !joinPolicy.IsJoinAllowed(gameId))
+            {
+                throw new ServerEndpointException(
+                    ServerEndpointErrorKind.Forbidden,
+                    $"Game '{gameId}' is closed for public joins.");
+            }
+
+            return Respond(HttpStatusCode.OK, service.JoinGame(gameId));
         }
     }
 
@@ -188,6 +232,118 @@ public sealed class ServerHttpAdapter
         }
     }
 
+    private sealed class CreateRoomHandler(IRoomEndpoint rooms) : IRouteHandler
+    {
+        public bool CanHandle(string method, string[] segments)
+        {
+            return IsMethod(method, "POST") && segments.SequenceEqual(["rooms"]);
+        }
+
+        public HttpResponseData Handle(HttpRequestData request, string[] segments, IReadOnlyDictionary<string, string> query)
+        {
+            JsonElement? configuration = null;
+            if (!string.IsNullOrWhiteSpace(request.Body))
+            {
+                configuration = ParseObject(request.Body, "Room configuration must be a JSON object.");
+            }
+
+            return Respond(HttpStatusCode.Created, rooms.CreateRoom(configuration));
+        }
+    }
+
+    private sealed class JoinRoomHandler(IRoomEndpoint rooms) : IRouteHandler
+    {
+        public bool CanHandle(string method, string[] segments)
+        {
+            return IsMethod(method, "POST") && segments.Length == 3 &&
+                   segments[0] == "rooms" && segments[2] == "join";
+        }
+
+        public HttpResponseData Handle(HttpRequestData request, string[] segments, IReadOnlyDictionary<string, string> query)
+        {
+            string? name = null;
+            if (!string.IsNullOrWhiteSpace(request.Body))
+            {
+                using var document = JsonDocument.Parse(request.Body);
+                if (document.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    throw BadRequest("Join body must be a JSON object.");
+                }
+
+                if (document.RootElement.TryGetProperty("name", out var nameElement))
+                {
+                    if (nameElement.ValueKind != JsonValueKind.String)
+                    {
+                        throw BadRequest("Field 'name' must be a string.");
+                    }
+
+                    name = nameElement.GetString();
+                }
+            }
+
+            return Respond(HttpStatusCode.OK, rooms.JoinRoom(segments[1], name));
+        }
+    }
+
+    private sealed class GetRoomHandler(IRoomEndpoint rooms) : IRouteHandler
+    {
+        public bool CanHandle(string method, string[] segments)
+        {
+            return IsMethod(method, "GET") && segments.Length == 2 && segments[0] == "rooms";
+        }
+
+        public HttpResponseData Handle(HttpRequestData request, string[] segments, IReadOnlyDictionary<string, string> query)
+        {
+            long after = 0;
+            if (query.TryGetValue("after", out var afterText) && !long.TryParse(afterText, out after))
+            {
+                throw BadRequest("Query parameter 'after' must be an integer version.");
+            }
+
+            var (participantId, token) = RequireRoomCredentials(request);
+            var result = rooms.GetRoom(segments[1], participantId, token, after);
+            return result.Kind == RoomPollKind.NotModified
+                ? new HttpResponseData(304, "")
+                : Respond(HttpStatusCode.OK, result.Snapshot);
+        }
+    }
+
+    private sealed class UpdateRoomConfigurationHandler(IRoomEndpoint rooms) : IRouteHandler
+    {
+        public bool CanHandle(string method, string[] segments)
+        {
+            return IsMethod(method, "POST") && segments.Length == 3 &&
+                   segments[0] == "rooms" && segments[2] == "configuration";
+        }
+
+        public HttpResponseData Handle(HttpRequestData request, string[] segments, IReadOnlyDictionary<string, string> query)
+        {
+            var (participantId, token) = RequireRoomCredentials(request);
+            var configuration = ParseObject(request.Body, "Room configuration must be a JSON object.");
+            return Respond(
+                HttpStatusCode.OK,
+                rooms.UpdateConfiguration(segments[1], participantId, token, configuration));
+        }
+    }
+
+    private sealed class RoomActionHandler(
+        IRoomEndpoint rooms,
+        string action,
+        Func<IRoomEndpoint, string, string, string, HttpResponseData> execute) : IRouteHandler
+    {
+        public bool CanHandle(string method, string[] segments)
+        {
+            return IsMethod(method, "POST") && segments.Length == 3 &&
+                   segments[0] == "rooms" && segments[2] == action;
+        }
+
+        public HttpResponseData Handle(HttpRequestData request, string[] segments, IReadOnlyDictionary<string, string> query)
+        {
+            var (participantId, token) = RequireRoomCredentials(request);
+            return execute(rooms, segments[1], participantId, token);
+        }
+    }
+
     private static (string SessionId, string AccessToken) RequireSession(HttpRequestData request)
     {
         var sessionId = GetHeader(request, "X-Session-Id");
@@ -211,6 +367,42 @@ public sealed class ServerHttpAdapter
         }
 
         return (sessionId, token);
+    }
+
+    private static (string ParticipantId, string AccessToken) RequireRoomCredentials(HttpRequestData request)
+    {
+        var participantId = GetHeader(request, "X-Participant-Id");
+        var authorization = GetHeader(request, "Authorization");
+
+        if (string.IsNullOrWhiteSpace(participantId) ||
+            string.IsNullOrWhiteSpace(authorization) ||
+            !authorization.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.Unauthorized,
+                "Participant id and bearer token are required.");
+        }
+
+        var token = authorization["Bearer ".Length..].Trim();
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            throw new ServerEndpointException(
+                ServerEndpointErrorKind.Unauthorized,
+                "Participant id and bearer token are required.");
+        }
+
+        return (participantId, token);
+    }
+
+    private static JsonElement ParseObject(string body, string errorMessage)
+    {
+        using var document = JsonDocument.Parse(body);
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            throw BadRequest(errorMessage);
+        }
+
+        return document.RootElement.Clone();
     }
 
     private static string? GetHeader(HttpRequestData request, string name)
@@ -284,7 +476,9 @@ public sealed class ServerHttpAdapter
         {
             ServerEndpointErrorKind.BadRequest => HttpStatusCode.BadRequest,
             ServerEndpointErrorKind.Unauthorized => HttpStatusCode.Unauthorized,
+            ServerEndpointErrorKind.Forbidden => HttpStatusCode.Forbidden,
             ServerEndpointErrorKind.NotFound => HttpStatusCode.NotFound,
+            ServerEndpointErrorKind.Conflict => HttpStatusCode.Conflict,
             ServerEndpointErrorKind.RateLimited => HttpStatusCode.TooManyRequests,
             ServerEndpointErrorKind.Overloaded or _ => HttpStatusCode.ServiceUnavailable
         };

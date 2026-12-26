@@ -86,7 +86,16 @@ public sealed class ServerHostApp : IHttpHostApp
             rateLimit: 100,
             rateWindow: _rateWindow,
             lifecycle: Runtime);
-        HttpAdapter = new ServerHttpAdapter(Endpoint, Options.Limits.MaxMessageBytes);
+        var joinPolicy = new GameJoinPolicyRegistry();
+        Rooms = new RoomService(
+            new GameEndpointRoomLauncher(Endpoint),
+            joinPolicyRegistry: joinPolicy,
+            idleTimeout: TimeSpan.FromSeconds(Options.Rooms.IdleTimeoutSeconds));
+        HttpAdapter = new ServerHttpAdapter(
+            Endpoint,
+            Options.Limits.MaxMessageBytes,
+            joinPolicy,
+            Rooms);
         _balancer = new ShardAutoBalancer(
             Runtime.GetShardLoads,
             new MemoryPressureBalancingPolicy(new ThresholdShardPressurePolicy()),
@@ -120,6 +129,8 @@ public sealed class ServerHostApp : IHttpHostApp
     public ShardedGameRuntime Runtime { get; }
 
     public ServerHttpAdapter HttpAdapter { get; }
+
+    public RoomService Rooms { get; }
 
     public void Start()
     {
@@ -176,6 +187,7 @@ public sealed class ServerHostApp : IHttpHostApp
 
             Watchdog.Check();
             RateLimiter.Prune(_rateWindow);
+            Rooms.PruneExpired();
             try
             {
                 _balancer.RunOnce();

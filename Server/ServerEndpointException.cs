@@ -4,7 +4,9 @@ public enum ServerEndpointErrorKind
 {
     BadRequest,
     Unauthorized,
+    Forbidden,
     NotFound,
+    Conflict,
     Overloaded,
     RateLimited
 }

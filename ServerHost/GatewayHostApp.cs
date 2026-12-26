@@ -31,13 +31,24 @@ public sealed class GatewayHostApp : IHttpHostApp
             new ClusterNodeRegistration(node.NodeId, node.ShardCount, node.MaxGamesPerShard)));
         _transport = new HttpClusterTransport(config.Nodes);
         _runtime = new ClusterRuntime(_placement, _transport);
-        _adapter = new ServerHttpAdapter(_runtime, options.Limits.MaxMessageBytes);
+        var joinPolicy = new GameJoinPolicyRegistry();
+        Rooms = new RoomService(
+            new GameEndpointRoomLauncher(_runtime),
+            joinPolicyRegistry: joinPolicy,
+            idleTimeout: TimeSpan.FromSeconds(options.Rooms.IdleTimeoutSeconds));
+        _adapter = new ServerHttpAdapter(
+            _runtime,
+            options.Limits.MaxMessageBytes,
+            joinPolicy,
+            Rooms);
         _maintenanceInterval = TimeSpan.FromSeconds(options.Shards.MaintenanceIntervalSeconds);
         _balancer = new ShardAutoBalancer(
             _runtime.GetShardLoads,
             new MemoryPressureBalancingPolicy(new ThresholdShardPressurePolicy()),
             (gameId, target) => _runtime.MigrateGame(gameId, target));
     }
+
+    public RoomService Rooms { get; }
 
     public void Start()
     {
@@ -106,6 +117,7 @@ public sealed class GatewayHostApp : IHttpHostApp
 
             try
             {
+                Rooms.PruneExpired();
                 _balancer.RunOnce();
             }
             catch
